@@ -1,0 +1,13 @@
+__pycache__/
+*.pyc
+attach/
+.venv/
+*.sqlite*
+*.dpapi
+*.pem
+*.key
+.env*
+config*.json
+client_secret*.json
+token*.json
+jobs/
