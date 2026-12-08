@@ -285,8 +285,17 @@ class BrowserRoute(unittest.TestCase):
         for flag in ('--dangerously-skip-permissions', '--permission-mode=bypassPermissions', '--disable-slash-commands'):
             with self.assertRaises(Stop):
                 check_command(['claude', '--chrome', flag, '--print', 'task'])
-        command = browser_publish.claude_command('task')
-        self.assertEqual(command[1:], ['--chrome', '--print', 'task', '--output-format', 'json', '--tools', '', '--allowedTools', 'mcp__claude-in-chrome__*', '--strict-mcp-config', '--no-session-persistence'])
+        command = browser_publish.claude_command('task', 'C:/orionn/pg/scratch/sns_uploader/attach')
+        self.assertEqual(command[1:], ['--chrome', '--print', 'task', '--output-format', 'json', '--tools', 'Read', '--allowedTools', 'mcp__claude-in-chrome__*', 'Read(//c/orionn/pg/scratch/sns_uploader/attach/**)', '--strict-mcp-config', '--no-session-persistence'])
+
+    def test_video_over_upload_limit_stops_before_launch(self):
+        jid = self.job()
+        runner = Runner()
+        with patch('browser_publish.UPLOAD_LIMIT', 4):
+            with self.assertRaises(Stop):
+                self.run_job(jid, runner)
+        self.assertEqual(self.store.get(jid)['status'], 'approved')
+        self.assertEqual(runner.commands, [])
 
     def test_unsupported_cli_flags_block_before_browser_launch(self):
         jid = self.job()

@@ -29,6 +29,9 @@ REPORT_FLAGS = ('account_confirmed', 'duplicate_checked', 'text_confirmed',
 # Tool approvals, CLI approvals and site permissions are never skipped or disabled.
 FORBIDDEN_FLAGS = ('dangerously', 'skip-permissions', 'bypasspermissions', 'disable-slash-commands')
 DEFAULT_TIMEOUT = 600
+# 2026-12-08 rehearsal: Claude in Chrome file_upload refuses files over 10 MB, and only reads
+# paths the session's Read permission allows (it needs the Read tool, limited to attach/).
+UPLOAD_LIMIT = 10 * 1024 * 1024
 OUTPUT_LIMIT = 4 * 1024 * 1024
 # U-013 / 設計書 9.4-2: the official ChatGPT Chrome extension is not installed or connected
 # on this PC, and installing it needs store actions plus the user's own login.
@@ -114,14 +117,22 @@ def cli_capabilities(executable):
         return False
 
 
-def claude_command(prompt):
+def read_rule(directory):
+    # Claude Code permission rules use //c/... for an absolute Windows path.
+    path = Path(directory).resolve().as_posix()
+    if len(path) > 2 and path[1] == ':':
+        path = '//' + path[0].lower() + path[2:]
+    return f'Read({path}/**)'
+
+
+def claude_command(prompt, attachment_dir):
     executable = shutil.which('claude') or shutil.which('claude.cmd')
     if not executable:
         raise Stop('The Claude CLI was not found; the browser route stays unavailable.')
     if Path(executable).suffix.lower() != '.exe' or not cli_capabilities(executable):
         raise Stop('A native Claude CLI with the required isolation flags is required.')
     return check_command([executable, '--chrome', '--print', prompt, '--output-format', 'json',
-                          '--tools', '', '--allowedTools', 'mcp__claude-in-chrome__*',
+                          '--tools', 'Read', '--allowedTools', 'mcp__claude-in-chrome__*', read_rule(attachment_dir),
                           '--strict-mcp-config', '--no-session-persistence'])
 
 
@@ -189,6 +200,8 @@ def _browser_publish_locked(store, vault, http, jid, *, execute=False, enable=Fa
                     reason=CODEX_UNAVAILABLE, external_effects=False)
     if job['status'] != 'approved' or job['remote_id'] or job['public_url']:
         raise Stop('This job already started or has a saved result; reconcile it instead of resending.')
+    if p['asset_bytes'] > UPLOAD_LIMIT:
+        raise Stop('Claude in Chrome cannot attach files over 10 MB; use the manual route (4-3).')
     if not execute:
         return dict(status='dry_run', route='claude', platform=p['platform'], account=p['account'],
                     asset_sha256=p['asset_sha256'], browser_automation_enabled=bool(enable), external_effects=False,
@@ -208,7 +221,7 @@ def _browser_publish_locked(store, vault, http, jid, *, execute=False, enable=Fa
             # Re-check authorization, expiry and source hash with the lock held, just before launching.
             validate_job(store.get(jid), probe=probe)
             deadline = store.get(jid)['approval']['expires']
-            command = claude_command(trusted_prompt(p, target, instruction, deadline))
+            command = claude_command(trusted_prompt(p, target, instruction, deadline), target.parent)
             validate_job(store.get(jid), probe=probe)
             remaining = int(deadline - now()) - 5
             if remaining < 60:
