@@ -230,6 +230,52 @@ class Workflow(unittest.TestCase):
             public_url('x', '@fixture', 'https://x.com/other/status/123')
         self.assertEqual(public_url('x', '@fixture', 'https://x.com/fixture/status/123'), '123')
 
+    def test_share_links_are_canonicalized(self):
+        from core import canonical_public_url
+        cases = [
+            ('x', '@fixture', 'https://x.com/fixture/status/123?s=20&t=abc', 'https://x.com/fixture/status/123', '123'),
+            ('x', '@fixture', 'https://twitter.com/Fixture/status/123', 'https://x.com/Fixture/status/123', '123'),
+            ('tiktok', '@fixture', 'https://www.tiktok.com/@fixture/video/987?is_from_webapp=1', 'https://www.tiktok.com/@fixture/video/987', '987'),
+            ('youtube', 'UCfixture', 'https://youtube.com/shorts/abcdefghijk?si=x', 'https://www.youtube.com/watch?v=abcdefghijk', 'abcdefghijk'),
+            ('youtube', 'UCfixture', 'https://youtu.be/abcdefghijk', 'https://www.youtube.com/watch?v=abcdefghijk', 'abcdefghijk'),
+            ('instagram', '1789', 'https://www.instagram.com/reel/C0de_x/?igsh=abc', 'https://www.instagram.com/reel/C0de_x/', 'C0de_x'),
+        ]
+        for platform, account, url, canonical, remote in cases:
+            self.assertEqual(canonical_public_url(platform, account, url), (canonical, remote))
+        for platform, url in (('x', 'https://x.com.evil.example/fixture/status/1'), ('x', 'http://x.com/fixture/status/1'),
+                              ('youtube', 'https://www.youtube.com/watch?v=short'), ('instagram', 'https://www.instagram.com/otheruser/reel/ABC/'), ('tiktok', 'https://www.tiktok.com/@other/video/1')):
+            with self.assertRaises(Stop):
+                canonical_public_url(platform, '@fixture', url)
+
+    def test_youtube_shorts_link_confirms_saved_api_video(self):
+        from uploader import main
+        jid = self.job('youtube')
+        self.store.update(jid, 'uploaded_verified', remote_id='abcdefghijk', public_url='https://www.youtube.com/watch?v=abcdefghijk')
+        base = ['confirm-publication', '--job', jid, '--account', 'UCfixture', '--content-confirmed', '--media-confirmed']
+        with patch('uploader.Store', return_value=self.store):
+            with self.assertRaises(Stop):
+                main(base + ['--url', 'https://www.youtube.com/shorts/zzzzzzzzzzz'])
+            result = main(base + ['--url', 'https://youtube.com/shorts/abcdefghijk?feature=share'])
+        self.assertEqual(result['url'], 'https://www.youtube.com/watch?v=abcdefghijk')
+        self.assertEqual(self.store.get(jid)['remote_id'], 'abcdefghijk')
+
+    def test_x_share_link_with_query_is_stored_without_tracking(self):
+        from uploader import main
+        jid = self.job()
+        self.store.update(jid, 'awaiting_user_action')
+        with patch('uploader.Store', return_value=self.store):
+            main(['confirm-publication', '--job', jid, '--url', 'https://x.com/fixture/status/123?s=46&t=tracking',
+                  '--account', '@fixture', '--content-confirmed', '--media-confirmed'])
+        self.assertEqual(self.store.get(jid)['public_url'], 'https://x.com/fixture/status/123')
+
+    def test_unresolved_api_job_does_not_block_manual_attachment(self):
+        youtube = self.job('youtube')
+        self.store.update(youtube, 'unknown_result', detail='youtube_upload_session_start')
+        jid = self.job()
+        prepare_manual(self.store, self.vault, FakeHTTP(), jid, execute=True, directory=self.root / 'attach', opener=lambda u: None, explorer=lambda p: None)
+        self.assertEqual(self.store.get(jid)['status'], 'awaiting_user_action')
+        self.assertEqual(self.store.get(youtube)['status'], 'unknown_result')
+
     def test_signed_media_url_not_persistable(self):
         with self.assertRaises(Stop):
             validate_payload({**self.payload, 'platform': 'instagram', 'media_url': 'https://media.example.com/video.mp4?secret=TOKEN'})

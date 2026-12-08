@@ -17,14 +17,13 @@ import uuid
 from pathlib import Path
 from datetime import datetime, timezone
 
-from core import HTTP, Stop, Store, Vault, lock, notify, now, prepare_attachment, public_url, validate_job
+from core import HTTP, Stop, Store, Vault, canonical_public_url, pending_attachment_job, lock, notify, now, prepare_attachment, validate_job
 from windows_runner import run_guarded
 
 ROUTES = ('claude', 'codex')
 BROWSER_PLATFORMS = ('x', 'tiktok')
-# A job in one of these states still owns the single staged attachment or an unresolved
-# outcome. It must be reconciled by the user before another automated post is allowed.
-BLOCKING_STATES = ('claimed', 'prepared', 'notified', 'awaiting_user_action', 'reported', 'unknown_result')
+# An X/TikTok job in core.ATTACHMENT_STATES still owns the single staged attachment or an
+# unresolved outcome; it must be reconciled before another X/TikTok post is staged.
 REPORT_FLAGS = ('account_confirmed', 'duplicate_checked', 'text_confirmed',
                 'media_attached_confirmed', 'single_submission', 'playback_confirmed')
 # Tool approvals, CLI approvals and site permissions are never skipped or disabled.
@@ -168,7 +167,7 @@ def check_report(report, payload):
     url = report.get('public_url')
     if not isinstance(url, str) or len(url) > 300:
         raise Stop('The browser route returned no usable public URL.')
-    return url, public_url(payload['platform'], payload['account'], url)
+    return canonical_public_url(payload['platform'], payload['account'], url)
 
 
 def browser_publish(store, vault, http, jid, **kwargs):
@@ -201,11 +200,7 @@ def _browser_publish_locked(store, vault, http, jid, *, execute=False, enable=Fa
         raise Stop('The browser route timeout must be 60–1800 seconds.')
     with lock(store.path.parent / 'attachments.lock'):
         # A manual or browser job still awaiting the user keeps its staged file and state.
-        with store.connect() as db:
-            placeholders = ','.join('?' * len(BLOCKING_STATES))
-            pending = db.execute(f'SELECT id FROM jobs WHERE id<>? AND status IN ({placeholders})',
-                                 (jid, *BLOCKING_STATES)).fetchone()
-        if pending:
+        if pending_attachment_job(store, jid):
             raise Stop('Another post is awaiting the user; its attachment and state were preserved.')
         store.claim(jid)
         try:

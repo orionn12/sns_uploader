@@ -11,3 +11,4 @@ config*.json
 client_secret*.json
 token*.json
 jobs/
+設計書/

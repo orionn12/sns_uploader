@@ -451,6 +451,19 @@ def verified_snapshot(payload, parent):
         yield snapshot
 
 
+ATTACHMENT_STATES = ('claimed', 'prepared', 'notified', 'awaiting_user_action', 'reported', 'unknown_result')
+
+
+def pending_attachment_job(store, jid):
+    """Another X/TikTok job that still owns the single staged attachment or an unresolved
+    browser/manual outcome. YouTube/Instagram API jobs never use attach/, so they do not block."""
+    placeholders = ','.join('?' * len(ATTACHMENT_STATES))
+    with store.connect() as db:
+        rows = db.execute(f'SELECT id,payload FROM jobs WHERE id<>? AND status IN ({placeholders})',
+                          (jid, *ATTACHMENT_STATES)).fetchall()
+    return next((r['id'] for r in rows if json.loads(r['payload']).get('platform') in ('x', 'tiktok')), None)
+
+
 def prepare_manual(store, vault, http, jid, **kwargs):
     with lock(store.path.parent / (jid + '-operation.lock')):
         return _prepare_manual_locked(store, vault, http, jid, **kwargs)
@@ -468,9 +481,7 @@ def _prepare_manual_locked(store, vault, http, jid, *, execute=False, probe=True
         return dict(status='dry_run', platform=p['platform'], account=p['account'], asset_sha256=p['asset_sha256'], external_effects=False)
     with lock(store.path.parent / 'attachments.lock'):
         # A second pending manual job must not replace the file visible to the user.
-        with store.connect() as db:
-            pending = db.execute("SELECT id FROM jobs WHERE id<>? AND status IN ('claimed','prepared','notified','awaiting_user_action','reported','unknown_result')", (jid,)).fetchone()
-        if pending:
+        if pending_attachment_job(store, jid):
             raise Stop('Another manual post is awaiting the user; its attachment was preserved.')
         store.claim(jid)
         try:
@@ -495,18 +506,60 @@ def _prepare_manual_locked(store, vault, http, jid, *, execute=False, probe=True
     return dict(status=store.get(jid)['status'], job=jid)
 
 
-def public_url(platform, account, url):
-    u = urllib.parse.urlsplit(url)
-    if u.scheme != 'https' or u.username or u.password or u.port not in (None, 443) or u.query or u.fragment:
+PUBLIC_HOSTS = {'x': ('x.com', 'www.x.com', 'mobile.x.com', 'twitter.com', 'www.twitter.com', 'mobile.twitter.com'),
+                'tiktok': ('www.tiktok.com', 'tiktok.com', 'm.tiktok.com'),
+                'youtube': ('www.youtube.com', 'youtube.com', 'm.youtube.com', 'youtu.be'),
+                'instagram': ('www.instagram.com', 'instagram.com')}
+
+
+def canonical_public_url(platform, account, url):
+    """Return (canonical URL, remote ID). Share links often carry tracking queries
+    (?s=20, ?is_from_webapp=1, ?igsh=...): they are dropped, never stored."""
+    u = urllib.parse.urlsplit(url.strip())
+    if u.scheme != 'https' or u.username or u.password or u.port not in (None, 443):
         raise Stop('Invalid public URL.')
-    patterns = {'x': ('x.com', r'/([^/]+)/status/(\d+)'),
-                'tiktok': ('www.tiktok.com', r'/@([^/]+)/video/(\d+)'),
-                'youtube': ('www.youtube.com', r'/shorts/([A-Za-z0-9_-]+)'),
-                'instagram': ('www.instagram.com', r'/reel/([A-Za-z0-9_-]+)/?')}
-    host, pattern = patterns[platform]
-    m = re.fullmatch(pattern, u.path)
-    if u.hostname != host or not m:
+    host = (u.hostname or '').lower()
+    if host not in PUBLIC_HOSTS[platform]:
         raise Stop('URL does not match the selected platform.')
-    if platform in ('x', 'tiktok') and m.group(1).lower() != account.lstrip('@').lower():
+    path = u.path
+    if platform == 'x':
+        m = re.fullmatch(r'/([A-Za-z0-9_]{1,15})/status/(\d{1,25})/?', path)
+        if not m:
+            raise Stop('URL does not match the selected platform.')
+        handle, remote = m.groups()
+        canonical = f'https://x.com/{handle}/status/{remote}'
+    elif platform == 'tiktok':
+        m = re.fullmatch(r'/@([A-Za-z0-9_.]{1,24})/video/(\d{1,25})/?', path)
+        if not m:
+            raise Stop('URL does not match the selected platform.')
+        handle, remote = m.groups()
+        canonical = f'https://www.tiktok.com/@{handle}/video/{remote}'
+    elif platform == 'youtube':
+        handle = None
+        if host == 'youtu.be':
+            m = re.fullmatch(r'/([A-Za-z0-9_-]{11})/?', path)
+        elif path == '/watch':
+            ids = urllib.parse.parse_qs(u.query).get('v', [])
+            m = re.fullmatch(r'([A-Za-z0-9_-]{11})', ids[0]) if len(ids) == 1 else None
+        else:
+            m = re.fullmatch(r'/shorts/([A-Za-z0-9_-]{11})/?', path)
+        if not m:
+            raise Stop('Invalid YouTube publication URL.')
+        remote = m.group(1)
+        canonical = 'https://www.youtube.com/watch?v=' + remote
+    else:
+        handle = None
+        # Reels permalinks are /reel/<code>/; some feeds show the same media as /p/<code>/.
+        # /<username>/reel/<code>/ is rejected: the username could not be checked against the numeric account ID.
+        m = re.fullmatch(r'/(?:reels?|p)/([A-Za-z0-9_-]{1,64})/?', path)
+        if not m:
+            raise Stop('URL does not match the selected platform.')
+        remote = m.group(1)
+        canonical = f'https://www.instagram.com/reel/{remote}/'
+    if handle is not None and handle.lower() != account.lstrip('@').lower():
         raise Stop('URL belongs to a different account.')
-    return m.group(m.lastindex)
+    return canonical, remote
+
+
+def public_url(platform, account, url):
+    return canonical_public_url(platform, account, url)[1]

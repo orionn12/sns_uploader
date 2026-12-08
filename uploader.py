@@ -7,7 +7,7 @@ import os
 from pathlib import Path
 import sys
 
-from core import HTTP, PLATFORMS, ROOT, Stop, Store, Vault, inspect_asset, json_bytes, lock, notify, prepare_manual, public_url, validate_payload
+from core import HTTP, PLATFORMS, ROOT, Stop, Store, Vault, canonical_public_url, inspect_asset, json_bytes, lock, notify, prepare_manual, validate_payload
 from auth import connect, refresh_all
 from providers import publish, verify
 
@@ -132,22 +132,19 @@ def confirm_publication(store, args):
         raise Stop('This job has not been prepared or sent.')
     if not args.content_confirmed or not args.media_confirmed or args.account != job['payload']['account']:
         raise Stop('Actual account, content and media playback confirmations are required.')
-    if job['payload']['platform'] == 'youtube':
-        from urllib.parse import urlsplit, parse_qs
-        import re
-        u = urlsplit(args.url)
-        if u.scheme != 'https' or u.netloc != 'www.youtube.com' or u.path != '/watch' or u.fragment or set(parse_qs(u.query)) != {'v'}:
-            raise Stop('Invalid YouTube publication URL.')
-        remote_id = parse_qs(u.query)['v'][0]
-        if not re.fullmatch(r'[A-Za-z0-9_-]{11}', remote_id):
-            raise Stop('Invalid YouTube video ID.')
-    else:
-        remote_id = public_url(job['payload']['platform'], args.account, args.url)
-    if job['remote_id'] and job['payload']['platform'] in ('youtube', 'instagram'):
-        if args.url != job['public_url']:
+    platform = job['payload']['platform']
+    # Share links (/shorts/ID, youtu.be, ?s=20, ?igsh=...) are reduced to one canonical form.
+    url, remote_id = canonical_public_url(platform, args.account, args.url)
+    if job['remote_id'] and platform in ('youtube', 'instagram'):
+        saved = canonical_public_url(platform, args.account, job['public_url'])[0] if job['public_url'] else None
+        if url != saved:
             raise Stop('Confirmed URL differs from the saved API publication URL.')
-    store.update(args.job, 'completed', remote_id=remote_id, public_url=args.url, detail='account_content_playback_confirmed')
-    return {'job': args.job, 'status': 'completed', 'url': args.url}
+        if platform == 'instagram':
+            remote_id = job['remote_id']  # keep the API media ID; the URL holds the shortcode
+    if job['remote_id'] and platform in ('x', 'tiktok') and job['remote_id'] != remote_id:
+        raise Stop('Confirmed URL differs from the post reported by the browser route.')
+    store.update(args.job, 'completed', remote_id=remote_id, public_url=url, detail='account_content_playback_confirmed')
+    return {'job': args.job, 'status': 'completed', 'url': url}
 
 
 if __name__ == '__main__':
