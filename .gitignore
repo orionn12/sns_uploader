@@ -12,3 +12,4 @@ client_secret*.json
 token*.json
 jobs/
 設計書/
+.playwright-mcp/

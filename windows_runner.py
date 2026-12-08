@@ -10,7 +10,7 @@ import time
 from core import Stop
 
 
-def run_guarded(command, timeout, output_limit=4 * 1024 * 1024):
+def run_guarded(command, timeout, output_limit=4 * 1024 * 1024, env=None):
     if os.name != 'nt':
         raise Stop('The guarded browser runner requires Windows.')
     kernel = ctypes.WinDLL('kernel32', use_last_error=True)
@@ -62,7 +62,7 @@ def run_guarded(command, timeout, output_limit=4 * 1024 * 1024):
             raise Stop('Cannot enforce runner process cleanup.')
         # The primary thread starts suspended. No CLI or child code can run before assignment.
         process = subprocess.Popen(command, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
-                                   creationflags=0x08000000 | 0x00000004)
+                                   creationflags=0x08000000 | 0x00000004, env=env)
         if not kernel.AssignProcessToJobObject(job, wintypes.HANDLE(int(process._handle))):
             raise Stop('Runner process isolation failed; nothing was started.')
         snapshot = kernel.CreateToolhelp32Snapshot(4, 0)

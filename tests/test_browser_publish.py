@@ -122,16 +122,88 @@ class BrowserRoute(unittest.TestCase):
         self.assertEqual(self.store.get(jid)['status'], 'approved')
         self.assertFalse(self.attach.exists())
 
-    def test_codex_route_is_unavailable_without_fallback(self):
+    def codex_runner(self, report=None):
+        return Runner(result=(0, json.dumps(report or good_report(), ensure_ascii=False) + chr(10)))
+
+    def test_codex_route_posts_through_playwright_with_isolated_config(self):
         jid = self.job()
-        runner = Runner()
-        result = self.run_job(jid, runner, route='codex')
-        self.assertEqual(result['status'], 'unavailable')
+        runner = self.codex_runner()
+        with patch('browser_publish.shutil.which', return_value='C:/fake/codex.exe'),                 patch('browser_publish.codex_capabilities', return_value=True):
+            result = self.run_job(jid, runner, route='codex')
+        self.assertEqual(result['status'], 'reported')
         self.assertEqual(result['route'], 'codex')
-        self.assertIn('u013', result['reason'])
-        self.assertFalse(result['external_effects'])
+        command = runner.commands[0][0]
+        self.assertEqual(command[1:9], ['exec', '--ephemeral', '--skip-git-repo-check', '--sandbox', 'read-only',
+                                        '--ignore-user-config', '--strict-config', '-C'])
+        joined = chr(10).join(command)
+        self.assertIn('@playwright/mcp@0.0.86', joined)
+        self.assertIn('default_tools_approval_mode="approve"', joined)
+        self.assertIn('enabled_tools=', joined)
+        self.assertNotIn('browser_evaluate', joined)
+        self.assertIn('playwright_extension MCP browser tools', command[-1])
+        self.assertNotIn('Claude in Chrome', command[-1])
+        self.assertEqual(self.store.get(jid)['status'], 'reported')
+
+    def test_codex_route_allows_video_over_claude_upload_limit(self):
+        jid = self.job()
+        with patch('browser_publish.UPLOAD_LIMIT', 4):
+            with self.assertRaises(Stop):
+                self.run_job(jid, Runner())
+            with patch('browser_publish.shutil.which', return_value='C:/fake/codex.exe'),                     patch('browser_publish.codex_capabilities', return_value=True):
+                result = self.run_job(jid, self.codex_runner(), route='codex')
+        self.assertEqual(result['status'], 'reported')
+
+    def test_codex_route_without_cli_or_flags_blocks_before_launch(self):
+        for which, capable in ((None, True), ('C:/fake/codex.exe', False), ('C:/fake/codex.cmd', True)):
+            jid = self.job(text=f'別の本文 {which} {capable}')
+            runner = self.codex_runner()
+            with patch('browser_publish.shutil.which', return_value=which),                     patch('browser_publish.codex_capabilities', return_value=capable):
+                with self.assertRaises(Stop):
+                    self.run_job(jid, runner, route='codex')
+            self.assertEqual(runner.commands, [])
+            self.assertEqual(self.store.get(jid)['status'], 'blocked')
+            self.store.cancel(jid, True)
+
+    def test_codex_non_json_or_error_exit_stays_unknown(self):
+        for result in ((0, 'I posted it, see https://x.com/fixture/status/1'), (1, json.dumps(good_report()))):
+            jid = self.job(text=f'本文 {result[0]}')
+            with patch('browser_publish.shutil.which', return_value='C:/fake/codex.exe'),                     patch('browser_publish.codex_capabilities', return_value=True):
+                with self.assertRaises(Stop):
+                    self.run_job(jid, Runner(result=result), route='codex')
+            self.assertEqual(self.store.get(jid)['status'], 'unknown_result')
+            self.store.update(jid, 'cancelled')
+
+    def test_codex_extension_token_goes_only_through_environment(self):
+        jid = self.job()
+        seen = {}
+
+        def runner(command, timeout, env=None):
+            seen.update(command=command, env=env)
+            return 0, json.dumps(good_report())
+
+        self.vault.put('playwright_extension', {'token': 'fixture-secret-token-123456'})
+        with patch('browser_publish.shutil.which', return_value='C:/fake/codex.exe'), \
+                patch('browser_publish.codex_capabilities', return_value=True):
+            self.run_job(jid, runner, route='codex')
+        self.assertEqual(seen['env']['PLAYWRIGHT_MCP_EXTENSION_TOKEN'], 'fixture-secret-token-123456')
+        self.assertNotIn('fixture-secret-token-123456', '\n'.join(seen['command']))
+        self.assertIn('env_vars=["PLAYWRIGHT_MCP_EXTENSION_TOKEN"]', '\n'.join(seen['command']))
+        self.assertNotIn('fixture-secret-token-123456', json.dumps(self.store.get(jid), ensure_ascii=False))
+
+    def test_malformed_extension_token_blocks_before_launch(self):
+        jid = self.job()
+        runner = self.codex_runner()
+        self.vault.put('playwright_extension', {'token': 'bad token; rm'})
+        with patch('browser_publish.shutil.which', return_value='C:/fake/codex.exe'), \
+                patch('browser_publish.codex_capabilities', return_value=True):
+            with self.assertRaises(Stop):
+                self.run_job(jid, runner, route='codex')
         self.assertEqual(runner.commands, [])
-        self.assertEqual(self.store.get(jid)['status'], 'approved')
+        self.assertEqual(self.store.get(jid)['status'], 'blocked')
+
+    def test_approve_for_me_flag_is_refused(self):
+        with self.assertRaises(Stop):
+            check_command(['codex', 'exec', '--approve-for-me', 'task'])
 
     def test_api_platforms_are_rejected(self):
         with self.assertRaises(Stop):

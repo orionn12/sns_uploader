@@ -52,7 +52,7 @@ def parser():
     item = commands.add_parser('import-history')
     item.add_argument('--design', required=True)
     item = commands.add_parser('configure')
-    item.add_argument('--provider', choices=('ntfy', 'youtube', 'instagram'), required=True)
+    item.add_argument('--provider', choices=('ntfy', 'youtube', 'instagram', 'playwright_extension'), required=True)
     item = commands.add_parser('connect')
     item.add_argument('--provider', choices=('youtube', 'instagram'), required=True)
     item = commands.add_parser('refresh')
@@ -83,6 +83,8 @@ def main(argv=None):
         from core import require_fields
         if args.provider == 'ntfy':
             require_fields(value, ('server', 'topic'))
+        elif args.provider == 'playwright_extension':
+            require_fields(value, ('token',))
         else:
             require_fields(value, ('client_id', 'client_secret', 'account'))
         if args.provider == 'instagram':
@@ -100,7 +102,7 @@ def main(argv=None):
         from history import import_design_history
         return import_design_history(store, args.design)
     if args.command == 'status':
-        return {'jobs': store.list(), 'token_health': store.health(), 'configured': {p: bool(Vault().read().get(p)) for p in ('ntfy', 'youtube', 'instagram')},
+        return {'jobs': store.list(), 'token_health': store.health(), 'configured': {p: bool(Vault().read().get(p)) for p in ('ntfy', 'youtube', 'instagram', 'playwright_extension')},
                 'browser_automation_enabled': False}
     if args.command == 'approve':
         try:
