@@ -175,6 +175,15 @@ def extension_env(vault):
     return {**os.environ, TOKEN_ENV: token}
 
 
+# --ignore-user-config does not switch off Codex's built-in features: the ChatGPT apps connector
+# alone exposes GitHub merge, site deploy and account-setting tools. Only the extension's browser
+# tools may be reachable, so every other tool-bearing feature is disabled per run.
+CODEX_DISABLED_FEATURES = ('apps', 'plugins', 'remote_plugin', 'tool_suggest', 'browser_use', 'browser_use_external',
+                           'browser_use_full_cdp_access', 'computer_use', 'image_generation', 'multi_agent', 'hooks',
+                           'skill_mcp_dependency_install', 'skill_search', 'in_app_local_automation', 'goals',
+                           'shell_tool', 'unified_exec', 'view_image')
+
+
 def codex_command(prompt, attachment_dir):
     executable = shutil.which('codex')
     if not executable:
@@ -184,8 +193,10 @@ def codex_command(prompt, attachment_dir):
     workdir = str(Path(attachment_dir).resolve())
     server = 'mcp_servers.playwright_extension.'
     tools = '[' + ','.join(toml_string(t) for t in CODEX_BROWSER_TOOLS) + ']'
+    features = [arg for name in CODEX_DISABLED_FEATURES for arg in ('-c', 'features.' + name + '=false')]
     return check_command([executable, 'exec', '--ephemeral', '--skip-git-repo-check', '--sandbox', 'read-only',
-                          '--ignore-user-config', '--strict-config', '-C', workdir,
+                          '--ignore-user-config', '--strict-config', '-C', workdir, *features,
+                          '-c', 'web_search="disabled"',
                           '-c', server + 'command="cmd"',
                           '-c', server + 'args=["/c","npx","-y",' + toml_string(PLAYWRIGHT_MCP) + ',"--extension"]',
                           '-c', server + 'cwd=' + toml_string(workdir),

@@ -140,6 +140,9 @@ class BrowserRoute(unittest.TestCase):
         self.assertIn('default_tools_approval_mode="approve"', joined)
         self.assertIn('enabled_tools=', joined)
         self.assertNotIn('browser_evaluate', joined)
+        for feature in ('apps', 'plugins', 'computer_use', 'browser_use', 'shell_tool', 'multi_agent'):
+            self.assertIn('features.' + feature + '=false', command)
+        self.assertIn('web_search="disabled"', command)
         self.assertIn('playwright_extension MCP browser tools', command[-1])
         self.assertNotIn('Claude in Chrome', command[-1])
         self.assertEqual(self.store.get(jid)['status'], 'reported')
