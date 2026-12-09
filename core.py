@@ -393,6 +393,12 @@ class HTTP:
             raise Stop('Hosted media could not be verified.') from None
 
 
+# The topic is shared with the blog/agent completion notifications (設計書 8章, 12/8 user decision);
+# the title prefix and tag tell SNS posting notices apart on the phone.
+NTFY_TITLE = '[SNS投稿] sns_uploader'
+NTFY_TAGS = ('loudspeaker',)
+
+
 def notify(vault, http, message):
     cfg = vault.read().get('ntfy')
     if not cfg:
@@ -404,7 +410,7 @@ def notify(vault, http, message):
     if not re.fullmatch(r'[A-Za-z0-9_-]{16,128}', cfg['topic']):
         raise Stop('The secret ntfy topic must contain 16–128 safe characters.')
     headers = {'Authorization': 'Bearer ' + cfg['token']} if cfg.get('token') else {}
-    http.request('POST', cfg['server'].rstrip('/'), body={'topic': cfg['topic'], 'title': 'sns_uploader', 'message': message},
+    http.request('POST', cfg['server'].rstrip('/'), body={'topic': cfg['topic'], 'title': NTFY_TITLE, 'message': message, 'tags': list(NTFY_TAGS)},
                  headers=headers, allowed={server.hostname})
     return 'sent'
 

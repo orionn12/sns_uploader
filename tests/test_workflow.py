@@ -372,6 +372,8 @@ class Workflow(unittest.TestCase):
         prepare_manual(self.store, vault, http, jid, execute=True, directory=self.root / 'attach', opener=lambda u: None, explorer=lambda p: None)
         self.assertEqual(self.store.get(jid)['status'], 'notified')
         self.assertIn('投稿準備', http.calls[0][2]['body']['message'])
+        self.assertTrue(http.calls[0][2]['body']['title'].startswith('[SNS投稿]'))
+        self.assertEqual(http.calls[0][2]['body']['tags'], ['loudspeaker'])
         self.assertNotIn(b'fixture-private-topic', self.store.path.read_bytes())
 
     def test_history_import_blocks_reposting_completed_design_draft(self):
