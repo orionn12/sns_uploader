@@ -371,7 +371,7 @@ class Workflow(unittest.TestCase):
         http = FakeHTTP([({'id': 'notification'}, {})])
         prepare_manual(self.store, vault, http, jid, execute=True, directory=self.root / 'attach', opener=lambda u: None, explorer=lambda p: None)
         self.assertEqual(self.store.get(jid)['status'], 'notified')
-        self.assertIn('投稿準備', http.calls[0][2]['body']['message'])
+        self.assertIn('準備ができました', http.calls[0][2]['body']['message'])
         self.assertTrue(http.calls[0][2]['body']['title'].startswith('[SNS投稿]'))
         self.assertEqual(http.calls[0][2]['body']['tags'], ['loudspeaker'])
         self.assertNotIn(b'fixture-private-topic', self.store.path.read_bytes())
@@ -508,6 +508,56 @@ SHA256一致：{self.payload['asset_sha256']}
         with self.assertRaises(Stop):
             connect('youtube', self.vault, FakeHTTP([]), opener=opener, timeout=1)
         self.assertEqual(len(seen), 1)
+
+    def test_instagram_is_prepared_like_tiktok(self):
+        jid = self.job('instagram', account='fixture_user')
+        opened, copied, http = [], [], FakeHTTP([({'id': 'n'}, {})])
+        vault = FakeVault(self.root, {'ntfy': {'server': 'https://ntfy.sh', 'topic': 'fixture-private-topic'}})
+        prepare_manual(self.store, vault, http, jid, execute=True, directory=self.root / 'attach',
+                       opener=opened.append, copy_text=copied.append, explorer=lambda p: None)
+        self.assertEqual(opened, ['https://www.instagram.com/'])
+        self.assertEqual(copied, [self.payload['text']])
+        self.assertIn('Instagram', http.calls[0][2]['body']['message'])
+        self.assertEqual(self.store.get(jid)['status'], 'notified')
+
+    def test_reddit_requires_subreddit_and_single_line_title(self):
+        base = {**self.payload, 'platform': 'reddit', 'account': 'fixture'}
+        with self.assertRaises(Stop):
+            validate_payload(base)
+        with self.assertRaises(Stop):
+            validate_payload({**base, 'title': 'a\nb', 'subreddit': 'robloxgamedev'})
+        with self.assertRaises(Stop):
+            validate_payload({**base, 'title': 'ok', 'subreddit': 'bad/name'})
+        validate_payload({**base, 'title': 'Made a castle siege game', 'subreddit': 'robloxgamedev'})
+
+    def test_reddit_prepare_opens_submit_page_with_title_only(self):
+        jid = self.job('reddit', account='fixture', title='Castle siege & allies', subreddit='robloxgamedev')
+        opened, copied = [], []
+        prepare_manual(self.store, self.vault, FakeHTTP(), jid, execute=True, directory=self.root / 'attach',
+                       opener=opened.append, copy_text=copied.append, explorer=lambda p: None)
+        url = urllib.parse.urlsplit(opened[0])
+        self.assertEqual((url.netloc, url.path), ('www.reddit.com', '/r/robloxgamedev/submit'))
+        self.assertEqual(urllib.parse.parse_qs(url.query), {'title': ['Castle siege & allies']})
+        self.assertEqual(copied, [self.payload['text']])
+
+    def test_reddit_and_instagram_public_urls(self):
+        from core import job_public_url
+        reddit = {**self.payload, 'platform': 'reddit', 'account': 'fixture', 'title': 't', 'subreddit': 'RobloxGameDev'}
+        self.assertEqual(job_public_url(reddit, 'https://old.reddit.com/r/robloxgamedev/comments/1abc2d/my_game/?utm_source=share'),
+                         ('https://www.reddit.com/r/robloxgamedev/comments/1abc2d/', '1abc2d'))
+        with self.assertRaises(Stop):
+            job_public_url(reddit, 'https://www.reddit.com/r/gaming/comments/1abc2d/my_game/')
+        insta = {**self.payload, 'platform': 'instagram', 'account': 'Fixture_User'}
+        self.assertEqual(job_public_url(insta, 'https://www.instagram.com/fixture_user/reel/C0de_x/')[1], 'C0de_x')
+        with self.assertRaises(Stop):
+            job_public_url(insta, 'https://www.instagram.com/someone_else/reel/C0de_x/')
+
+    def test_cli_publish_refuses_instagram_api(self):
+        import uploader
+        jid = self.job('instagram', account='fixture_user')
+        with patch('uploader.Store', return_value=self.store), self.assertRaises(Stop):
+            uploader.main(['publish', '--job', jid, '--execute'])
+        self.assertEqual(self.store.get(jid)['status'], 'approved')
 
     @unittest.skipUnless(os.name == 'nt', 'Windows DPAPI')
     def test_dpapi_roundtrip_and_plaintext_absence(self):

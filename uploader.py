@@ -7,7 +7,7 @@ import os
 from pathlib import Path
 import sys
 
-from core import HTTP, PLATFORMS, ROOT, Stop, Store, Vault, canonical_public_url, inspect_asset, json_bytes, lock, notify, prepare_manual, validate_payload
+from core import HTTP, MANUAL_PLATFORMS, PLATFORMS, ROOT, Stop, Store, Vault, canonical_public_url, inspect_asset, job_public_url, json_bytes, lock, notify, prepare_manual, validate_payload
 from auth import connect, refresh_all
 from providers import publish, verify
 
@@ -21,11 +21,10 @@ def parser():
     draft.add_argument('--asset', required=True)
     draft.add_argument('--text', required=True)
     draft.add_argument('--title')
+    draft.add_argument('--subreddit')
     draft.add_argument('--privacy', choices=('public', 'unlisted', 'private'))
     draft.add_argument('--made-for-kids', choices=('yes', 'no'))
     draft.add_argument('--synthetic', choices=('yes', 'no'))
-    draft.add_argument('--media-url')
-    draft.add_argument('--hosted-sha256')
     approve = commands.add_parser('approve')
     approve.add_argument('--job', required=True)
     approve.add_argument('--reference', required=True)
@@ -52,9 +51,9 @@ def parser():
     item = commands.add_parser('import-history')
     item.add_argument('--design', required=True)
     item = commands.add_parser('configure')
-    item.add_argument('--provider', choices=('ntfy', 'youtube', 'instagram', 'playwright_extension'), required=True)
+    item.add_argument('--provider', choices=('ntfy', 'youtube', 'playwright_extension'), required=True)
     item = commands.add_parser('connect')
-    item.add_argument('--provider', choices=('youtube', 'instagram'), required=True)
+    item.add_argument('--provider', choices=('youtube',), required=True)
     item = commands.add_parser('refresh')
     item.add_argument('--execute', action='store_true')
     item = commands.add_parser('notify-test')
@@ -71,8 +70,8 @@ def main(argv=None):
             payload.update(title=args.title, privacy=args.privacy,
                            made_for_kids=None if args.made_for_kids is None else args.made_for_kids == 'yes',
                            synthetic=None if args.synthetic is None else args.synthetic == 'yes')
-        if args.platform == 'instagram' and args.media_url:
-            payload.update(media_url=args.media_url, hosted_sha256=args.hosted_sha256)
+        if args.platform == 'reddit':
+            payload.update(title=args.title, subreddit=(args.subreddit or '').removeprefix('r/'))
         validate_payload(payload)
         return {'job': Store().create(payload), 'status': 'draft', 'authorized': False}
     if args.command == 'configure':
@@ -87,8 +86,6 @@ def main(argv=None):
             require_fields(value, ('token',))
         else:
             require_fields(value, ('client_id', 'client_secret', 'account'))
-        if args.provider == 'instagram':
-            require_fields(value, ('username', 'api_version', 'redirect_uri', 'tls_cert', 'tls_key'))
         Vault().put(args.provider, value)
         return {'provider': args.provider, 'status': 'protected_config_saved'}
     if args.command == 'connect':
@@ -102,7 +99,7 @@ def main(argv=None):
         from history import import_design_history
         return import_design_history(store, args.design)
     if args.command == 'status':
-        return {'jobs': store.list(), 'token_health': store.health(), 'configured': {p: bool(Vault().read().get(p)) for p in ('ntfy', 'youtube', 'instagram', 'playwright_extension')},
+        return {'jobs': store.list(), 'token_health': store.health(), 'configured': {p: bool(Vault().read().get(p)) for p in ('ntfy', 'youtube', 'playwright_extension')},
                 'browser_automation_enabled': False}
     if args.command == 'approve':
         try:
@@ -116,6 +113,9 @@ def main(argv=None):
     if args.command in ('prepare', 'publish'):
         if args.platform and store.get(args.job)['payload']['platform'] != args.platform:
             raise Stop('Wrapper platform does not match the job.')
+        platform = store.get(args.job)['payload']['platform']
+        if args.command == 'publish' and platform != 'youtube':
+            raise Stop('Only YouTube uses the official API; X/TikTok/Instagram/Reddit are prepared for the user (設計書 4-3).')
         function = prepare_manual if args.command == 'prepare' else publish
         return function(store, Vault(), HTTP(), args.job, execute=args.execute)
     if args.command == 'verify':
@@ -136,14 +136,12 @@ def confirm_publication(store, args):
         raise Stop('Actual account, content and media playback confirmations are required.')
     platform = job['payload']['platform']
     # Share links (/shorts/ID, youtu.be, ?s=20, ?igsh=...) are reduced to one canonical form.
-    url, remote_id = canonical_public_url(platform, args.account, args.url)
-    if job['remote_id'] and platform in ('youtube', 'instagram'):
+    url, remote_id = job_public_url(job['payload'], args.url)
+    if job['remote_id'] and platform == 'youtube':
         saved = canonical_public_url(platform, args.account, job['public_url'])[0] if job['public_url'] else None
         if url != saved:
             raise Stop('Confirmed URL differs from the saved API publication URL.')
-        if platform == 'instagram':
-            remote_id = job['remote_id']  # keep the API media ID; the URL holds the shortcode
-    if job['remote_id'] and platform in ('x', 'tiktok') and job['remote_id'] != remote_id:
+    if job['remote_id'] and platform in MANUAL_PLATFORMS and job['remote_id'] != remote_id:
         raise Stop('Confirmed URL differs from the post reported by the browser route.')
     store.update(args.job, 'completed', remote_id=remote_id, public_url=url, detail='account_content_playback_confirmed')
     return {'job': args.job, 'status': 'completed', 'url': url}

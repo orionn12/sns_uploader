@@ -21,7 +21,11 @@ import uuid
 from datetime import datetime, timezone
 
 ROOT = Path(__file__).resolve().parent
-PLATFORMS = ('x', 'tiktok', 'youtube', 'instagram')
+PLATFORMS = ('x', 'tiktok', 'youtube', 'instagram', 'reddit')
+# 設計書 4-3 (12/9): X, TikTok, Instagram and Reddit are prepared for the user, who presses the post button.
+# YouTube uses the official API. The Instagram API route is not used (12/9 decision).
+MANUAL_PLATFORMS = ('x', 'tiktok', 'instagram', 'reddit')
+PORTRAIT_PLATFORMS = ('tiktok', 'youtube', 'instagram')
 
 
 class Stop(Exception):
@@ -37,10 +41,12 @@ def json_bytes(value):
 
 
 def content_key(payload):
-    fields = ('platform', 'account', 'text', 'title', 'privacy', 'made_for_kids', 'synthetic', 'asset_sha256')
+    fields = ('platform', 'account', 'text', 'title', 'subreddit', 'privacy', 'made_for_kids', 'synthetic', 'asset_sha256')
     value = {k: payload[k] for k in fields if k in payload}
-    if value.get('platform') in ('x', 'tiktok'):
+    if value.get('platform') in MANUAL_PLATFORMS:
         value['account'] = value['account'].lstrip('@').lower()
+    if 'subreddit' in value:
+        value['subreddit'] = value['subreddit'].lower()
     value['text'] = value['text'].replace('\r\n', '\n').strip()
     if 'title' in value:
         value['title'] = value['title'].strip()
@@ -264,7 +270,7 @@ def inspect_asset(path, platform, *, probe=True):
             duration = float(media['format']['duration'])
             if duration <= 0 or v['codec_name'] != 'h264' or any(a['codec_name'] != 'aac' for a in audio):
                 raise ValueError()
-            if platform != 'x' and (v['width'] > v['height'] or duration > 180):
+            if platform in PORTRAIT_PLATFORMS and (v['width'] > v['height'] or duration > 180):
                 raise ValueError()
             result['media'] = dict(duration=duration, width=v['width'], height=v['height'], video='h264', audio=bool(audio))
         except (ValueError, KeyError, IndexError, TypeError):
@@ -294,6 +300,12 @@ def validate_payload(p):
             raise Stop('YouTube text is outside supported limits.')
     if p['platform'] == 'instagram' and len(p['text']) > 2200:
         raise Stop('Instagram caption exceeds the supported limit.')
+    if p['platform'] == 'reddit':
+        require_fields(p, ('title', 'subreddit'))
+        if not re.fullmatch(r'[A-Za-z0-9_]{2,21}', p['subreddit'], re.ASCII):
+            raise Stop('Invalid subreddit name.')
+        if not 1 <= len(p['title']) <= 300 or '\n' in p['title'] or '\r' in p['title'] or len(p['text']) > 40000:
+            raise Stop('Reddit title/body is outside supported limits.')
     if p.get('media_url'):
         url = urllib.parse.urlsplit(p['media_url'])
         if url.scheme != 'https' or url.query or url.fragment or url.username or url.password or url.port not in (None, 443):
@@ -461,13 +473,34 @@ ATTACHMENT_STATES = ('claimed', 'prepared', 'notified', 'awaiting_user_action', 
 
 
 def pending_attachment_job(store, jid):
-    """Another X/TikTok job that still owns the single staged attachment or an unresolved
-    browser/manual outcome. YouTube/Instagram API jobs never use attach/, so they do not block."""
+    """Another manual/browser job (X/TikTok/Instagram/Reddit) that still owns the single staged
+    attachment or an unresolved outcome. YouTube API jobs never use attach/, so they do not block."""
     placeholders = ','.join('?' * len(ATTACHMENT_STATES))
     with store.connect() as db:
         rows = db.execute(f'SELECT id,payload FROM jobs WHERE id<>? AND status IN ({placeholders})',
                           (jid, *ATTACHMENT_STATES)).fetchall()
-    return next((r['id'] for r in rows if json.loads(r['payload']).get('platform') in ('x', 'tiktok')), None)
+    return next((r['id'] for r in rows if json.loads(r['payload']).get('platform') in MANUAL_PLATFORMS), None)
+
+
+def manual_url(p):
+    if p['platform'] == 'x':
+        return 'https://x.com/intent/tweet?' + urllib.parse.urlencode({'text': p['text']})
+    if p['platform'] == 'tiktok':
+        return 'https://www.tiktok.com/tiktokstudio/upload'
+    if p['platform'] == 'instagram':
+        return 'https://www.instagram.com/'
+    # Reddit pre-fills only the title; the body is on the clipboard (設計書 4-3).
+    return f"https://www.reddit.com/r/{p['subreddit']}/submit?" + urllib.parse.urlencode({'title': p['title']})
+
+
+def manual_message(p):
+    name = {'x': 'X', 'tiktok': 'TikTok', 'instagram': 'Instagram', 'reddit': 'Reddit'}[p['platform']]
+    where = f"：r/{p['subreddit']}" if p['platform'] == 'reddit' else ''
+    steps = {'x': '動画をドラッグし、本文・アカウントを確認して投稿してください。',
+             'tiktok': '動画をドラッグし、本文（クリップボード）を貼り付けて投稿してください。',
+             'instagram': '「作成」から動画をドラッグし、本文（クリップボード）を貼り付けてシェアしてください。スマホで投稿する場合も素材はPCの添付用フォルダにあります。',
+             'reddit': '動画をドラッグし、本文（クリップボード）を貼り付け、フレアを選んで投稿してください。'}[p['platform']]
+    return f'{name}の準備ができました{where}。{steps}'
 
 
 def prepare_manual(store, vault, http, jid, **kwargs):
@@ -478,11 +511,11 @@ def prepare_manual(store, vault, http, jid, **kwargs):
 def _prepare_manual_locked(store, vault, http, jid, *, execute=False, probe=True, directory=None, opener=chrome, copy_text=clipboard, explorer=None):
     job = store.get(jid)
     p = validate_job(job, probe=probe)
-    if p['platform'] not in ('x', 'tiktok'):
-        raise Stop('Manual preparation supports X/TikTok only.')
+    if p['platform'] not in MANUAL_PLATFORMS:
+        raise Stop('Manual preparation supports X/TikTok/Instagram/Reddit only.')
     if job['status'] != 'approved':
         raise Stop('Job already started or is not approved.')
-    url = 'https://x.com/intent/tweet?' + urllib.parse.urlencode({'text': p['text']}) if p['platform'] == 'x' else 'https://www.tiktok.com/tiktokstudio/upload'
+    url = manual_url(p)
     if not execute:
         return dict(status='dry_run', platform=p['platform'], account=p['account'], asset_sha256=p['asset_sha256'], external_effects=False)
     with lock(store.path.parent / 'attachments.lock'):
@@ -492,7 +525,7 @@ def _prepare_manual_locked(store, vault, http, jid, *, execute=False, probe=True
         store.claim(jid)
         try:
             target = prepare_attachment(p, directory)
-            if p['platform'] == 'tiktok':
+            if p['platform'] != 'x':
                 copy_text(p['text'])
             opener(url)
             if explorer:
@@ -501,7 +534,7 @@ def _prepare_manual_locked(store, vault, http, jid, *, execute=False, probe=True
                 subprocess.Popen(['explorer.exe', '/select,', str(target)])
             store.update(jid, 'prepared')
             try:
-                result = notify(vault, http, f"{p['platform']}の投稿準備ができました。本文・動画・アカウントを確認して投稿してください。")
+                result = notify(vault, http, manual_message(p))
                 store.update(jid, 'notified' if result == 'sent' else 'awaiting_user_action', detail='notification_' + result)
             except Stop:
                 store.update(jid, 'awaiting_user_action', detail='notification_failed')
@@ -513,6 +546,7 @@ def _prepare_manual_locked(store, vault, http, jid, *, execute=False, probe=True
 
 
 PUBLIC_HOSTS = {'x': ('x.com', 'www.x.com', 'mobile.x.com', 'twitter.com', 'www.twitter.com', 'mobile.twitter.com'),
+                'reddit': ('www.reddit.com', 'reddit.com', 'old.reddit.com', 'new.reddit.com', 'sh.reddit.com'),
                 'tiktok': ('www.tiktok.com', 'tiktok.com', 'm.tiktok.com'),
                 'youtube': ('www.youtube.com', 'youtube.com', 'm.youtube.com', 'youtu.be'),
                 'instagram': ('www.instagram.com', 'instagram.com')}
@@ -553,17 +587,35 @@ def canonical_public_url(platform, account, url):
             raise Stop('Invalid YouTube publication URL.')
         remote = m.group(1)
         canonical = 'https://www.youtube.com/watch?v=' + remote
+    elif platform == 'reddit':
+        handle = None
+        # /r/<sub>/comments/<id>/<slug>/ ; the subreddit is checked against the job by the caller.
+        m = re.fullmatch(r'/r/([A-Za-z0-9_]{2,21})/comments/([a-z0-9]{1,12})(?:/[^/]*)?/?', path)
+        if not m:
+            raise Stop('URL does not match the selected platform.')
+        sub, remote = m.groups()
+        canonical = f'https://www.reddit.com/r/{sub}/comments/{remote}/'
     else:
         handle = None
         # Reels permalinks are /reel/<code>/; some feeds show the same media as /p/<code>/.
-        # /<username>/reel/<code>/ is rejected: the username could not be checked against the numeric account ID.
-        m = re.fullmatch(r'/(?:reels?|p)/([A-Za-z0-9_-]{1,64})/?', path)
+        # /<username>/reel/<code>/ is accepted only when it names the target account (manual route, 12/9).
+        m = re.fullmatch(r'/(?:([A-Za-z0-9._]{1,30})/)?(?:reels?|p)/([A-Za-z0-9_-]{1,64})/?', path)
         if not m:
             raise Stop('URL does not match the selected platform.')
-        remote = m.group(1)
+        handle, remote = m.groups()
         canonical = f'https://www.instagram.com/reel/{remote}/'
     if handle is not None and handle.lower() != account.lstrip('@').lower():
         raise Stop('URL belongs to a different account.')
+    return canonical, remote
+
+
+def job_public_url(payload, url):
+    """canonical_public_url plus the checks that need the whole post intent (Reddit subreddit)."""
+    canonical, remote = canonical_public_url(payload['platform'], payload['account'], url)
+    if payload['platform'] == 'reddit':
+        sub = canonical.split('/r/', 1)[1].split('/', 1)[0]
+        if sub.lower() != payload['subreddit'].lower():
+            raise Stop('URL belongs to a different subreddit.')
     return canonical, remote
 
 

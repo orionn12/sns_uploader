@@ -18,11 +18,16 @@ import uuid
 from pathlib import Path
 from datetime import datetime, timezone
 
-from core import HTTP, Stop, Store, Vault, canonical_public_url, pending_attachment_job, lock, notify, now, prepare_attachment, validate_job
+from core import HTTP, MANUAL_PLATFORMS, Stop, Store, Vault, job_public_url, pending_attachment_job, lock, notify, now, prepare_attachment, validate_job
 from windows_runner import run_guarded
 
-ROUTES = ('claude', 'codex')
-BROWSER_PLATFORMS = ('x', 'tiktok')
+# 設計書 4-4 (12/9 user decision): the default route is the Playwright Extension + MCP, driven by
+# Claude Code (claude-playwright) or Codex (codex); Claude in Chrome (claude-chrome) is the fallback.
+# 'claude' is the old name of claude-chrome. A failed route never switches to another one.
+ROUTES = ('claude-playwright', 'codex', 'claude-chrome')
+ROUTE_ALIASES = {'claude': 'claude-chrome'}
+DEFAULT_ROUTE = 'claude-playwright'
+BROWSER_PLATFORMS = MANUAL_PLATFORMS
 # An X/TikTok job in core.ATTACHMENT_STATES still owns the single staged attachment or an
 # unresolved outcome; it must be reconciled before another X/TikTok post is staged.
 REPORT_FLAGS = ('account_confirmed', 'duplicate_checked', 'text_confirmed',
@@ -42,10 +47,22 @@ PLAYWRIGHT_MCP = '@playwright/mcp@0.0.86'
 CODEX_BROWSER_TOOLS = ('browser_tabs', 'browser_navigate', 'browser_snapshot', 'browser_click', 'browser_type',
                        'browser_press_key', 'browser_file_upload', 'browser_take_screenshot', 'browser_wait_for',
                        'browser_handle_dialog')
+PLAYWRIGHT_TOOLS_TEXT = ('the playwright_extension MCP browser tools (the Playwright Extension in Chrome). Never run shell '
+                         'commands, apply patches, spawn agents or use any non-browser tool')
 ROUTE_TOOLS = {
-    'claude': 'the Claude in Chrome extension (mcp__claude-in-chrome__* tools)',
-    'codex': 'the playwright_extension MCP browser tools (the Playwright Extension in Chrome). Never run shell '
-             'commands, apply patches, spawn agents or use any non-browser tool',
+    'claude-chrome': 'the Claude in Chrome extension (mcp__claude-in-chrome__* tools)',
+    'claude-playwright': PLAYWRIGHT_TOOLS_TEXT,
+    'codex': PLAYWRIGHT_TOOLS_TEXT,
+}
+COMPOSERS = {
+    'x': ('https://x.com/home', 'Open the post composer.'),
+    'tiktok': ('https://www.tiktok.com/tiktokstudio/upload', 'Use the TikTok Studio upload page.'),
+    'instagram': ('https://www.instagram.com/', 'Use Create > Post, select the video file, keep it as a reel if asked, '
+                  'go Next until the caption field, then Share. After publishing, confirm it is shown as a reel.'),
+    'reddit': (None, 'Use the "Images & Video" post type. Type the approved title exactly into the title field and the approved '
+               'body into the body field. Select a post flair only if the subreddit requires one and exactly one flair clearly fits '
+               'a developer showing their own game; otherwise stop. Read the subreddit rules first: if self-promotion or video '
+               'posts are not allowed today, stop without posting.'),
 }
 
 
@@ -58,11 +75,15 @@ def check_reference(job, reference):
     return value
 
 
-def trusted_prompt(payload, attachment, reference, expires=None, route='claude'):
+def trusted_prompt(payload, attachment, reference, expires=None, route=DEFAULT_ROUTE):
+    route = ROUTE_ALIASES.get(route, route)
     nonce = uuid.uuid4().hex
     while f'----END APPROVED POST TEXT {nonce}----' in payload['text']:
         nonce += '_'
-    composer = 'https://x.com/home' if payload['platform'] == 'x' else 'https://www.tiktok.com/tiktokstudio/upload'
+    composer, how = COMPOSERS[payload['platform']]
+    if payload['platform'] == 'reddit':
+        composer = f"https://www.reddit.com/r/{payload['subreddit']}/submit"
+    extra = [f"Approved title (type exactly): {payload['title']}", f"Subreddit: r/{payload['subreddit']}"] if payload['platform'] == 'reddit' else []
     report = {'posted': True, 'public_url': 'https://…', **{k: True for k in REPORT_FLAGS}}
     return '\n'.join([
         'You are the sns_uploader full-automation route for ONE post that the user authorized for this job.',
@@ -70,6 +91,7 @@ def trusted_prompt(payload, attachment, reference, expires=None, route='claude')
         '',
         f'1. Use only {ROUTE_TOOLS[route]} on the already signed-in Chrome profile. Open a new tab',
         f'   you created yourself at {composer}. Never close or restart Chrome, the IDE, other tabs or other agents.',
+        f'   Platform notes: {how}',
         '2. Confirm the signed-in posting account is exactly the target account below. If it differs, stop without posting.',
         '3. Check that account\'s recent posts for the same approved text or video. If it is already published, stop without posting.',
         '4. Type the approved text line by line and press Enter explicitly for each line break, including blank lines.',
@@ -100,6 +122,7 @@ def trusted_prompt(payload, attachment, reference, expires=None, route='claude')
         '',
         f"Platform: {payload['platform']}",
         f"Target account: {payload['account']}",
+        *extra,
         f'Approved attachment (exactly one file): {attachment}',
         f"Approved attachment SHA256: {payload['asset_sha256']}",
         f'User authorization reference: {reference}',
@@ -119,10 +142,10 @@ def check_command(command):
     return command
 
 
-def cli_capabilities(executable):
+def cli_capabilities(executable, extra=()):
     try:
         result = subprocess.run([executable, '--help'], capture_output=True, timeout=15)
-        required = (b'--chrome', b'--tools', b'--allowedTools', b'--no-session-persistence', b'--strict-mcp-config')
+        required = (b'--chrome', b'--tools', b'--allowedTools', b'--no-session-persistence', b'--strict-mcp-config', *extra)
         return result.returncode == 0 and all(flag in result.stdout for flag in required)
     except (OSError, subprocess.TimeoutExpired):
         return False
@@ -147,6 +170,20 @@ def claude_command(prompt, attachment_dir):
                           '--strict-mcp-config', '--no-session-persistence'])
 
 
+def claude_playwright_command(prompt, attachment_dir):
+    executable = shutil.which('claude') or shutil.which('claude.cmd')
+    if not executable:
+        raise Stop('The Claude CLI was not found; the browser route stays unavailable.')
+    if Path(executable).suffix.lower() != '.exe' or not cli_capabilities(executable, (b'--mcp-config',)):
+        raise Stop('A native Claude CLI with the required isolation flags is required.')
+    # The launcher reads the extension token from the DPAPI vault; nothing secret is on this command line.
+    config = {'mcpServers': {'playwright_extension': {'command': sys.executable, 'args': [str(LAUNCHER)]}}}
+    tools = ','.join('mcp__playwright_extension__' + t for t in CODEX_BROWSER_TOOLS)
+    return check_command([executable, '--print', prompt, '--output-format', 'json', '--tools', '',
+                          '--allowedTools', tools, '--strict-mcp-config', '--mcp-config', json.dumps(config),
+                          '--no-session-persistence'])
+
+
 def codex_capabilities(executable):
     try:
         result = subprocess.run([executable, 'exec', '--help'], capture_output=True, timeout=15)
@@ -161,6 +198,7 @@ def toml_string(value):
 
 
 TOKEN_ENV = 'PLAYWRIGHT_MCP_EXTENSION_TOKEN'
+LAUNCHER = Path(__file__).resolve().parent / 'playwright_mcp_launcher.py'
 
 
 def extension_env(vault):
@@ -217,9 +255,9 @@ def codex_report(code, stdout):
     return extract_report(stdout.strip())
 
 
-def run_cli(command, timeout, env=None):
+def run_cli(command, timeout, env=None, cwd=None):
     check_command(command)
-    return run_guarded(command, timeout, OUTPUT_LIMIT, env=env)
+    return run_guarded(command, timeout, OUTPUT_LIMIT, env=env, cwd=cwd)
 
 
 def extract_report(text):
@@ -259,7 +297,7 @@ def check_report(report, payload):
     url = report.get('public_url')
     if not isinstance(url, str) or len(url) > 300:
         raise Stop('The browser route returned no usable public URL.')
-    return canonical_public_url(payload['platform'], payload['account'], url)
+    return job_public_url(payload, url)
 
 
 def browser_publish(store, vault, http, jid, **kwargs):
@@ -267,18 +305,19 @@ def browser_publish(store, vault, http, jid, **kwargs):
         return _browser_publish_locked(store, vault, http, jid, **kwargs)
 
 
-def _browser_publish_locked(store, vault, http, jid, *, execute=False, enable=False, reference=None, route='claude',
+def _browser_publish_locked(store, vault, http, jid, *, execute=False, enable=False, reference=None, route=DEFAULT_ROUTE,
                             probe=True, directory=None, runner=run_cli, timeout=DEFAULT_TIMEOUT):
+    route = ROUTE_ALIASES.get(route, route)
     if route not in ROUTES:
         raise Stop('Unknown automation route.')
     job = store.get(jid)
     p = validate_job(job, probe=probe)
     if p['platform'] not in BROWSER_PLATFORMS:
-        raise Stop('The optional browser route covers X/TikTok only; YouTube/Instagram use the official API.')
+        raise Stop('The optional browser route covers X/TikTok/Instagram/Reddit only; YouTube uses the official API.')
     if job['status'] != 'approved' or job['remote_id'] or job['public_url']:
         raise Stop('This job already started or has a saved result; reconcile it instead of resending.')
-    if route == 'claude' and p['asset_bytes'] > UPLOAD_LIMIT:
-        raise Stop('Claude in Chrome cannot attach files over 10 MB; use the Codex route or the manual route (4-3).')
+    if route == 'claude-chrome' and p['asset_bytes'] > UPLOAD_LIMIT:
+        raise Stop('Claude in Chrome cannot attach files over 10 MB; use the Playwright route (default) or the manual route (4-3).')
     if not execute:
         return dict(status='dry_run', route=route, platform=p['platform'], account=p['account'],
                     asset_sha256=p['asset_sha256'], browser_automation_enabled=bool(enable), external_effects=False,
@@ -299,8 +338,11 @@ def _browser_publish_locked(store, vault, http, jid, *, execute=False, enable=Fa
             validate_job(store.get(jid), probe=probe)
             deadline = store.get(jid)['approval']['expires']
             prompt = trusted_prompt(p, target, instruction, deadline, route)
-            command = (claude_command if route == 'claude' else codex_command)(prompt, target.parent)
+            command = {'claude-chrome': claude_command, 'claude-playwright': claude_playwright_command,
+                       'codex': codex_command}[route](prompt, target.parent)
             env = extension_env(vault) if route == 'codex' else None
+            # Playwright MCP only uploads files under the client's roots/cwd: run Claude Code from attach/.
+            cwd = str(target.parent) if route == 'claude-playwright' else None
             validate_job(store.get(jid), probe=probe)
             remaining = int(deadline - now()) - 5
             if remaining < 60:
@@ -312,8 +354,9 @@ def _browser_publish_locked(store, vault, http, jid, *, execute=False, enable=Fa
         # Durable uncertainty before the browser can act, so a stop or timeout cannot permit a resend.
         store.update(jid, 'unknown_result', detail='browser_automation_started_no_resend')
         try:
-            parse = claude_report if route == 'claude' else codex_report
-            url, remote = check_report(parse(*runner(command, effective_timeout, **({'env': env} if env else {}))), p)
+            parse = codex_report if route == 'codex' else claude_report
+            options = {**({'env': env} if env else {}), **({'cwd': cwd} if cwd else {})}
+            url, remote = check_report(parse(*runner(command, effective_timeout, **options)), p)
         except Exception:
             store.update(jid, 'unknown_result', detail='browser_result_unknown_check_account')
             raise
@@ -329,10 +372,10 @@ def _browser_publish_locked(store, vault, http, jid, *, execute=False, enable=Fa
 
 
 def parser():
-    p = argparse.ArgumentParser(prog='browser_publish', description='Optional browser route for X/TikTok (default disabled).')
+    p = argparse.ArgumentParser(prog='browser_publish', description='Optional browser route for X/TikTok/Instagram/Reddit (default disabled).')
     p.add_argument('--job', required=True)
     p.add_argument('--platform', choices=BROWSER_PLATFORMS)
-    p.add_argument('--route', choices=ROUTES, default='claude')
+    p.add_argument('--route', choices=(*ROUTES, *ROUTE_ALIASES), default=DEFAULT_ROUTE)
     p.add_argument('--execute', action='store_true')
     p.add_argument('--enable-browser-automation', action='store_true')
     p.add_argument('--automation-reference')

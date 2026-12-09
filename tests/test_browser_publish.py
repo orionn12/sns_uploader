@@ -48,9 +48,10 @@ class Runner:
         self.before = before
         self.commands = []
 
-    def __call__(self, command, timeout):
+    def __call__(self, command, timeout, **options):
         check_command(command)
         self.commands.append((command, timeout))
+        self.options = options
         if self.before:
             self.before()
         if self.error:
@@ -147,11 +148,49 @@ class BrowserRoute(unittest.TestCase):
         self.assertNotIn('Claude in Chrome', command[-1])
         self.assertEqual(self.store.get(jid)['status'], 'reported')
 
+    def test_default_route_is_claude_code_with_playwright_and_no_token_on_the_command_line(self):
+        jid = self.job()
+        runner = Runner()
+        self.vault.put('playwright_extension', {'token': 'fixture-token-0123456789'})
+        with patch('browser_publish.UPLOAD_LIMIT', 4):
+            result = self.run_job(jid, runner)
+        self.assertEqual(result['route'], 'claude-playwright')
+        command = runner.commands[0][0]
+        joined = chr(10).join(command)
+        self.assertNotIn('--chrome', command)
+        self.assertIn('playwright_mcp_launcher.py', joined)
+        self.assertNotIn('fixture-token', joined)
+        self.assertEqual(command[command.index('--tools') + 1], '')
+        allowed = command[command.index('--allowedTools') + 1].split(',')
+        self.assertEqual(len(allowed), 10)
+        self.assertTrue(all(t.startswith('mcp__playwright_extension__browser_') for t in allowed))
+        self.assertNotIn('browser_evaluate', joined)
+        self.assertEqual(runner.options, {'cwd': str(self.attach.resolve())})
+
+    def test_old_claude_route_name_means_claude_in_chrome(self):
+        jid = self.job()
+        runner = Runner()
+        result = self.run_job(jid, runner, route='claude')
+        self.assertEqual(result['route'], 'claude-chrome')
+        self.assertIn('--chrome', runner.commands[0][0])
+
+    def test_reddit_and_instagram_jobs_use_their_composers(self):
+        jid = self.job('reddit', account='fixture', title='My castle game', subreddit='robloxgamedev')
+        runner = Runner(result=envelope(good_report(url='https://www.reddit.com/r/robloxgamedev/comments/1abc2d/x/')))
+        result = self.run_job(jid, runner)
+        prompt = chr(10).join(runner.commands[0][0])
+        self.assertIn('https://www.reddit.com/r/robloxgamedev/submit', prompt)
+        self.assertIn('Approved title (type exactly): My castle game', prompt)
+        self.assertEqual(result['url'], 'https://www.reddit.com/r/robloxgamedev/comments/1abc2d/')
+        prompt = trusted_prompt({**self.payload, 'platform': 'instagram', 'account': 'fixture_user'}, 'C:/a.mp4', 'ref')
+        self.assertIn('https://www.instagram.com/', prompt)
+        self.assertIn('reel', prompt)
+
     def test_codex_route_allows_video_over_claude_upload_limit(self):
         jid = self.job()
         with patch('browser_publish.UPLOAD_LIMIT', 4):
             with self.assertRaises(Stop):
-                self.run_job(jid, Runner())
+                self.run_job(jid, Runner(), route='claude-chrome')
             with patch('browser_publish.shutil.which', return_value='C:/fake/codex.exe'),                     patch('browser_publish.codex_capabilities', return_value=True):
                 result = self.run_job(jid, self.codex_runner(), route='codex')
         self.assertEqual(result['status'], 'reported')
@@ -368,7 +407,7 @@ class BrowserRoute(unittest.TestCase):
         runner = Runner()
         with patch('browser_publish.UPLOAD_LIMIT', 4):
             with self.assertRaises(Stop):
-                self.run_job(jid, runner)
+                self.run_job(jid, runner, route='claude-chrome')
         self.assertEqual(self.store.get(jid)['status'], 'approved')
         self.assertEqual(runner.commands, [])
 
@@ -388,11 +427,11 @@ class BrowserRoute(unittest.TestCase):
         runner = Runner()
         self.run_job(jid, runner)
         self.assertLess(runner.commands[0][1], 120)
-        self.assertIn('Authorization deadline (UTC):', runner.commands[0][0][3])
+        self.assertIn('Authorization deadline (UTC):', chr(10).join(runner.commands[0][0]))
 
     def test_cli_capability_check_cannot_consume_the_remaining_authorization(self):
         jid = self.job()
-        def expire_during_help(executable):
+        def expire_during_help(executable, *extra):
             job = self.store.get(jid)
             job['approval']['expires'] = now() - 1
             with self.store.connect() as db:
