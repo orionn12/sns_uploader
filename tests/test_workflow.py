@@ -494,6 +494,21 @@ SHA256一致：{self.payload['asset_sha256']}
         self.assertEqual(result['status'], 'connected')
         self.assertFalse(result['post_resumed'])
 
+    def test_oauth_receiver_keeps_localhost_redirect_name_and_rejects_remote_hosts(self):
+        self.vault.value['youtube'] = {'client_id': 'id', 'client_secret': 'secret', 'account': 'UCfixture',
+                                       'redirect_uri': 'http://localhost:0/callback'}
+        seen = []
+        def opener(url):
+            values = urllib.parse.parse_qs(urllib.parse.urlsplit(url).query)
+            seen.append(values['redirect_uri'][0])
+        with self.assertRaises(Stop):
+            connect('youtube', self.vault, FakeHTTP([]), opener=opener, timeout=1)
+        self.assertTrue(seen[0].startswith('http://localhost:'))
+        self.vault.value['youtube']['redirect_uri'] = 'https://example.com:8443/callback'
+        with self.assertRaises(Stop):
+            connect('youtube', self.vault, FakeHTTP([]), opener=opener, timeout=1)
+        self.assertEqual(len(seen), 1)
+
     @unittest.skipUnless(os.name == 'nt', 'Windows DPAPI')
     def test_dpapi_roundtrip_and_plaintext_absence(self):
         vault = Vault(self.root / 'real.dpapi')

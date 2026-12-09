@@ -120,7 +120,8 @@ def connect(provider, vault, http, *, opener=chrome, timeout=180):
     result = {}
     redirect_config = config.get('redirect_uri', 'http://127.0.0.1:0/callback')
     u = urllib.parse.urlsplit(redirect_config)
-    if u.hostname != '127.0.0.1' or u.query or u.fragment or u.username or u.scheme not in ('http', 'https'):
+    # Meta may only accept https://localhost:<port>/... as a redirect; either name is served on 127.0.0.1 only.
+    if u.hostname not in ('127.0.0.1', 'localhost') or u.query or u.fragment or u.username or u.scheme not in ('http', 'https'):
         raise Stop('This local OAuth receiver requires a registered loopback callback.')
     if provider == 'instagram' and (u.scheme != 'https' or not u.port):
         raise Stop('Instagram requires a registered HTTPS loopback callback and local TLS certificate.')
@@ -159,7 +160,7 @@ def connect(provider, vault, http, *, opener=chrome, timeout=180):
                 context.minimum_version = ssl.TLSVersion.TLSv1_2
                 context.load_cert_chain(config['tls_cert'], config['tls_key'])
                 server.socket = context.wrap_socket(server.socket, server_side=True)
-            redirect = f'{u.scheme}://127.0.0.1:{server.server_port}{u.path or "/callback"}'
+            redirect = f'{u.scheme}://{u.hostname}:{server.server_port}{u.path or "/callback"}'
             opener(authorization_url(provider, config, redirect, state, verifier))
             deadline = now() + timeout
             while not result and now() < deadline:
