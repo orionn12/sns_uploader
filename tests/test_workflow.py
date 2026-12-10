@@ -569,3 +569,17 @@ SHA256一致：{self.payload['asset_sha256']}
 
 if __name__ == '__main__':
     unittest.main()
+
+
+class ErrorReasonTests(unittest.TestCase):
+    def error(self, body):
+        import io, urllib.error
+        return urllib.error.HTTPError('https://x', 403, 'Forbidden', {}, io.BytesIO(body))
+
+    def test_only_short_codes_are_reported(self):
+        body = json.dumps({'error': {'status': 'PERMISSION_DENIED', 'message': 'secret ya29.token in text',
+                                     'errors': [{'reason': 'accessNotConfigured', 'message': 'x'}]}}).encode()
+        self.assertEqual(core.error_reason(self.error(body)), ' (PERMISSION_DENIED, accessNotConfigured)')
+        self.assertEqual(core.error_reason(self.error(b'{"error": "invalid_grant"}')), ' (invalid_grant)')
+        self.assertEqual(core.error_reason(self.error(b'{"error": "has space ya29.abc"}')), '')
+        self.assertEqual(core.error_reason(self.error(b'<html>nope</html>')), '')

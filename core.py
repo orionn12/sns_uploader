@@ -346,6 +346,25 @@ def clipboard(text):
                    env={**os.environ, 'PYTHONIOENCODING': 'utf-8'}, creationflags=0x08000000)
 
 
+def error_reason(e):
+    """Machine-readable error codes from an API error body (e.g. insufficientPermissions), nothing else."""
+    try:
+        body = json.loads(e.read(65536) or b'{}')
+    except Exception:
+        return ''
+    err = body.get('error') if isinstance(body, dict) else None
+    found = []
+    if isinstance(err, str):
+        found.append(err)
+    elif isinstance(err, dict):
+        found.append(err.get('status'))
+        for item in err.get('errors') or []:
+            if isinstance(item, dict):
+                found.append(item.get('reason'))
+    codes = [c for c in dict.fromkeys(found) if isinstance(c, str) and re.fullmatch(r'[A-Za-z_]{1,64}', c)]
+    return f' ({", ".join(codes[:3])})' if codes else ''
+
+
 class NoRedirect(urllib.request.HTTPRedirectHandler):
     def redirect_request(self, req, fp, code, msg, headers, newurl):
         return None
@@ -374,8 +393,8 @@ class HTTP:
                 raw = res.read(2 * 1024 * 1024)
                 return (json.loads(raw) if raw else {}), dict(res.headers)
         except urllib.error.HTTPError as e:
-            # Never echo provider bodies, URLs, headers, tokens or upload locations.
-            raise Stop(f'API HTTP {e.code}; no automatic resend.') from None
+            # Never echo provider bodies, URLs, headers, tokens or upload locations: only short error codes.
+            raise Stop(f'API HTTP {e.code}{error_reason(e)}; no automatic resend.') from None
         except (urllib.error.URLError, TimeoutError, OSError, ValueError):
             raise Stop('API connection/result unavailable; no automatic resend.') from None
 
