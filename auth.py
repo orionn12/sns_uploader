@@ -190,7 +190,8 @@ def request_reauth(provider, vault, http, *, launch=True):
 
 def refresh_all(vault, http, *, execute=False, store=None):
     result = {}
-    for provider in ('youtube', 'instagram'):
+    # Instagram API was retired; stale protected credentials must not reactivate it.
+    for provider in ('youtube',):
         configured = bool(vault.read().get(provider) and vault.read().get(provider + '_token'))
         if not execute or not configured:
             result[provider] = 'ready_for_check' if configured else 'not_configured'

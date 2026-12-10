@@ -59,7 +59,7 @@ COMPOSERS = {
     'tiktok': ('https://www.tiktok.com/tiktokstudio/upload', 'Use the TikTok Studio upload page.'),
     'instagram': ('https://www.instagram.com/', 'Use Create > Post, select the video file, keep it as a reel if asked, '
                   'go Next until the caption field, then Share. After publishing, confirm it is shown as a reel.'),
-    'reddit': (None, 'Use the "Images & Video" post type. Type the approved title exactly into the title field and the approved '
+    'reddit': (None, 'Attach the video with the "Images & Video" post type, or in the newer composer with its video (動画) toolbar button. Type the approved title exactly into the title field and the approved '
                'body into the body field. Select a post flair only if the subreddit requires one and exactly one flair clearly fits '
                'a developer showing their own game; otherwise stop. Read the subreddit rules first: if self-promotion or video '
                'posts are not allowed today, stop without posting.'),
@@ -95,6 +95,8 @@ def trusted_prompt(payload, attachment, reference, expires=None, route=DEFAULT_R
         '2. Confirm the signed-in posting account is exactly the target account below. If it differs, stop without posting.',
         '3. Check that account\'s recent posts for the same approved text or video. If it is already published, stop without posting.',
         '4. Type the approved text line by line and press Enter explicitly for each line break, including blank lines.',
+        '   With Playwright browser_type, set slowly=true on every line so it appends at the caret instead of replacing',
+        '   the whole field. For an empty line, press Enter without calling browser_type. Keep focus in the composer.',
         '   Never bulk-fill multiline text: a bulk fill silently dropped the blank lines before.',
         '5. Attach exactly the one approved file below through the file chooser and wait until the upload/preview finishes.',
         '   Never substitute, re-encode, add or skip the attachment. If it cannot be attached, stop without posting.',

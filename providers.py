@@ -69,12 +69,14 @@ def youtube_verify(store, jid, payload, token, http):
     if status.get('privacyStatus') != payload['privacy']:
         store.update(jid, 'verifying', detail='privacy_mismatch')
         return 'verifying'
-    if status.get('selfDeclaredMadeForKids') is not payload['made_for_kids'] or status.get('containsSyntheticMedia') is not payload['synthetic']:
+    # videos.list does not return containsSyntheticMedia (Google resource reference).
+    # It is explicitly sent on insert; only compare it here if a provider returns it.
+    if status.get('selfDeclaredMadeForKids') is not payload['made_for_kids'] or ('containsSyntheticMedia' in status and status['containsSyntheticMedia'] is not payload['synthetic']):
         store.update(jid, 'verifying', detail='disclosure_not_confirmed')
         return 'verifying'
     if status.get('uploadStatus') == 'processed' and video.get('processingDetails', {}).get('processingStatus') == 'succeeded':
         # API processing and public playback are separate checks.
-        store.update(jid, 'uploaded_verified', detail='api_verified_playback_not_checked')
+        store.update(jid, 'uploaded_verified', detail='api_verified_playback_not_checked_synthetic_sent_not_readable')
         return 'uploaded_verified'
     store.update(jid, 'processing', detail='video_processing')
     return 'processing'
@@ -156,8 +158,8 @@ def _publish_locked(store, vault, http, jid, *, execute=False, probe=True):
     job = store.get(jid)
     p = validate_job(job, probe=probe)
     provider = p['platform']
-    if provider not in ('youtube', 'instagram'):
-        raise Stop('X/TikTok use manual preparation; browser automation is disabled.')
+    if provider != 'youtube':
+        raise Stop('Only YouTube uses the API; use manual preparation or the optional browser route for this platform.')
     if job['status'] != 'approved':
         raise Stop('Job already started or is not approved; use verify instead.')
     if not execute:
@@ -198,7 +200,7 @@ def _verify_locked(store, vault, http, jid, *, continue_publish=False):
     job = store.get(jid)
     p = job['payload']
     provider = p['platform']
-    if provider not in ('youtube', 'instagram'):
+    if provider != 'youtube':
         raise Stop('Manual posts need a public URL and an explicit human/browser confirmation.')
     cfg = vault.read().get(provider)
     if not cfg or cfg.get('account') != p['account']:

@@ -346,6 +346,17 @@ def clipboard(text):
                    env={**os.environ, 'PYTHONIOENCODING': 'utf-8'}, creationflags=0x08000000)
 
 
+API_ERROR_CODES = frozenset({
+    'PERMISSION_DENIED', 'UNAUTHENTICATED', 'RESOURCE_EXHAUSTED', 'INVALID_ARGUMENT',
+    'NOT_FOUND', 'FAILED_PRECONDITION', 'UNAVAILABLE', 'INTERNAL',
+    'accessNotConfigured', 'insufficientPermissions', 'forbidden', 'quotaExceeded',
+    'dailyLimitExceeded', 'rateLimitExceeded', 'userRateLimitExceeded',
+    'uploadLimitExceeded', 'videoNotFound', 'channelNotFound', 'invalidVideoMetadata',
+    'invalidPrivacySetting', 'invalid_grant', 'invalid_client', 'invalid_request',
+    'unauthorized_client', 'access_denied', 'unsupported_grant_type', 'invalid_scope',
+})
+
+
 def error_reason(e):
     """Machine-readable error codes from an API error body (e.g. insufficientPermissions), nothing else."""
     try:
@@ -361,7 +372,7 @@ def error_reason(e):
         for item in err.get('errors') or []:
             if isinstance(item, dict):
                 found.append(item.get('reason'))
-    codes = [c for c in dict.fromkeys(found) if isinstance(c, str) and re.fullmatch(r'[A-Za-z_]{1,64}', c)]
+    codes = list(dict.fromkeys(c for c in found if isinstance(c, str) and c in API_ERROR_CODES))
     return f' ({", ".join(codes[:3])})' if codes else ''
 
 

@@ -71,7 +71,7 @@ class Workflow(unittest.TestCase):
     def job(self, platform='x', **extra):
         payload = {**self.payload, 'platform': platform, **extra}
         if platform == 'youtube':
-            payload = dict(payload, account=extra.get('account', 'UCfixture'), title='ゲーム紹介', privacy='private', made_for_kids=False, synthetic=False)
+            payload = dict(payload, account=extra.get('account', 'UCfixture'), title='ゲーム紹介', privacy='private', made_for_kids=False, synthetic=extra.get('synthetic', False))
         jid = self.store.create(payload)
         self.store.approve(jid, 'unittest-only-not-real-authorization', now() + 3600, True)
         return jid
@@ -325,45 +325,36 @@ class Workflow(unittest.TestCase):
         self.assertNotEqual(result['status'], 'completed')
         self.assertEqual(http.calls[1][2]['body']['status']['privacyStatus'], 'private')
 
+    def test_youtube_list_omits_synthetic_flag_without_blocking_completed_upload(self):
+        for synthetic in (False, True):
+            jid = self.job('youtube', synthetic=synthetic)
+            payload = self.store.get(jid)['payload']
+            self.store.update(jid, 'verifying', remote_id='abcdefghijk', public_url='https://www.youtube.com/watch?v=abcdefghijk')
+            video = {'snippet': {'channelId': payload['account'], 'title': payload['title'], 'description': payload['text']},
+                     'status': {'privacyStatus': 'private', 'uploadStatus': 'processed', 'selfDeclaredMadeForKids': False},
+                     'processingDetails': {'processingStatus': 'succeeded'}}
+            http = FakeHTTP([({'items': [{'id': 'UCfixture'}]}, {}), ({'items': [video]}, {})])
+            result = verify(self.store, self.youtube_vault(), http, jid)
+            self.assertEqual(result['status'], 'uploaded_verified')
+            self.assertTrue(all(call[0] == 'GET' for call in http.calls))
+            self.assertIn('synthetic_sent_not_readable', self.store.get(jid)['detail'])
+
+    def test_youtube_explicit_disclosure_mismatch_stays_unverified(self):
+        jid = self.job('youtube', synthetic=True)
+        payload = self.store.get(jid)['payload']
+        self.store.update(jid, 'verifying', remote_id='abcdefghijk')
+        video = {'snippet': {'channelId': payload['account'], 'title': payload['title'], 'description': payload['text']},
+                 'status': {'privacyStatus': 'private', 'uploadStatus': 'processed', 'selfDeclaredMadeForKids': False, 'containsSyntheticMedia': False},
+                 'processingDetails': {'processingStatus': 'succeeded'}}
+        http = FakeHTTP([({'items': [{'id': 'UCfixture'}]}, {}), ({'items': [video]}, {})])
+        self.assertEqual(verify(self.store, self.youtube_vault(), http, jid)['status'], 'verifying')
+        self.assertEqual(self.store.get(jid)['detail'], 'disclosure_not_confirmed')
+
     def test_instagram_requires_media_hosting_without_upload(self):
         jid = self.job('instagram', account='123')
         with self.assertRaises(Stop):
             publish(self.store, self.instagram_vault(), FakeHTTP(), jid, execute=True)
         self.assertEqual(self.store.get(jid)['status'], 'approved')
-
-    def test_instagram_remote_hash_mismatch_stops_before_container(self):
-        jid = self.job('instagram', account='123', media_url='https://media.example.com/video.mp4', hosted_sha256=self.payload['asset_sha256'])
-        http = FakeHTTP([({'user_id': '123'}, {})])
-        with patch.object(http, 'media_hash', return_value='wrong'):
-            with self.assertRaises(Stop):
-                publish(self.store, self.instagram_vault(), http, jid, execute=True)
-        self.assertEqual([c[0] for c in http.calls], ['GET'])
-
-    def test_instagram_authorization_expiring_during_quota_check_blocks_write(self):
-        jid = self.job('instagram', account='123', media_url='https://media.example.com/video.mp4', hosted_sha256=self.payload['asset_sha256'])
-        http = FakeHTTP([({'user_id': '123'}, {}), ({'data': [{'quota_usage': 0}]}, {})])
-        original_request = http.request
-        def request(method, url, **kwargs):
-            result = original_request(method, url, **kwargs)
-            if 'content_publishing_limit' in url:
-                job = self.store.get(jid)
-                job['approval']['expires'] = now() - 1
-                with self.store.connect() as db:
-                    db.execute('UPDATE jobs SET approval=? WHERE id=?', (json.dumps(job['approval']), jid))
-            return result
-        http.request = request
-        with self.assertRaises(Stop):
-            publish(self.store, self.instagram_vault(), http, jid, execute=True)
-        self.assertFalse(any(c[0] == 'POST' for c in http.calls))
-
-    def test_instagram_success_uses_saved_id_and_does_not_claim_playback(self):
-        jid = self.job('instagram', account='123', media_url='https://media.example.com/video.mp4', hosted_sha256=self.payload['asset_sha256'])
-        http = FakeHTTP([({'user_id': '123'}, {}), ({'data': [{'quota_usage': 0}]}, {}), ({'id': '111'}, {}),
-                         ({'status_code': 'FINISHED'}, {}), ({'id': '222'}, {}),
-                         ({'id': '222', 'username': 'fixture', 'caption': self.payload['text'], 'permalink': 'https://www.instagram.com/reel/ABC123/'}, {})])
-        result = publish(self.store, self.instagram_vault(), http, jid, execute=True)
-        self.assertEqual(result['status'], 'uploaded_verified')
-        self.assertEqual(self.store.get(jid)['remote_id'], '222')
 
     def test_ntfy_json_preserves_japanese_and_does_not_put_topic_in_job(self):
         jid = self.job()
@@ -401,18 +392,6 @@ SHA256一致：{self.payload['asset_sha256']}
         import base64
         self.assertEqual(base64.b64decode(result.stdout.strip()).decode('utf-8'), self.payload['text'])
 
-    def test_instagram_uncertain_publish_cannot_continue_again(self):
-        jid = self.job('instagram', account='123', media_url='https://media.example.com/video.mp4', hosted_sha256=self.payload['asset_sha256'])
-        http = FakeHTTP([({'user_id': '123'}, {}), ({'data': [{'quota_usage': 0}]}, {}), ({'id': '111'}, {}), ({'status_code': 'FINISHED'}, {}), Stop('timeout')])
-        with self.assertRaises(Stop):
-            publish(self.store, self.instagram_vault(), http, jid, execute=True)
-        self.assertEqual(self.store.get(jid)['status'], 'unknown_result')
-        # Authorization/account read succeeds, but a second publish is still blocked.
-        http.responses.append(({'user_id': '123'}, {}))
-        with self.assertRaises(Stop):
-            verify(self.store, self.instagram_vault(), http, jid, continue_publish=True)
-        self.assertEqual(sum(c[1].endswith('/media_publish') for c in http.calls), 1)
-
     def test_instagram_continue_is_guarded_even_if_called_directly(self):
         jid = self.job('instagram', account='123')
         self.store.update(jid, 'unknown_result', remote_id='111', detail='instagram_publish_requested')
@@ -447,10 +426,37 @@ SHA256一致：{self.payload['asset_sha256']}
         self.assertEqual(access_token('youtube', vault, http), 'NEW')
         self.assertEqual(vault.read()['youtube_token']['refresh_token'], 'REFRESH')
 
+    def test_retired_instagram_api_blocks_publish_and_continue_before_network(self):
+        import uploader
+        jid = self.job('instagram', account='123')
+        http = FakeHTTP()
+        for state in ('approved', 'processing', 'unknown_result', 'awaiting_user_action'):
+            self.store.update(jid, state, remote_id='111', detail='instagram_container')
+            with self.subTest(state=state):
+                with self.assertRaises(Stop):
+                    publish(self.store, self.instagram_vault(), http, jid, execute=True)
+                with self.assertRaises(Stop):
+                    verify(self.store, self.instagram_vault(), http, jid, continue_publish=True)
+                with patch('uploader.Store', return_value=self.store), self.assertRaises(Stop):
+                    uploader.main(['verify', '--job', jid, '--continue-publish'])
+                self.assertEqual(self.store.get(jid)['status'], state)
+        self.assertEqual(http.calls, [])
+
+    def test_refresh_ignores_saved_instagram_credentials_without_reauth(self):
+        vault = self.instagram_vault()
+        vault.value['instagram_token']['expires_at'] = now() - 1
+        http = FakeHTTP()
+        with patch('auth.request_reauth') as reauth:
+            result = refresh_all(vault, http, execute=True, store=self.store)
+        self.assertEqual(result, {'youtube': 'not_configured'})
+        self.assertEqual(http.calls, [])
+        reauth.assert_not_called()
+        self.assertNotIn('instagram', {r['provider'] for r in self.store.health()})
+
     def test_refresh_without_configuration_does_not_open_browser(self):
         http = FakeHTTP()
         result = refresh_all(self.vault, http, execute=True)
-        self.assertEqual(result, {'youtube': 'not_configured', 'instagram': 'not_configured'})
+        self.assertEqual(result, {'youtube': 'not_configured'})
         self.assertEqual(http.calls, [])
 
     def test_refresh_health_persists_only_status_and_expiry(self):
@@ -459,7 +465,7 @@ SHA256一致：{self.payload['asset_sha256']}
         health = {r['provider']: r for r in self.store.health()}
         self.assertEqual(health['youtube']['status'], 'valid_or_refreshed')
         self.assertEqual(health['youtube']['expires'], vault.read()['youtube_token']['expires_at'])
-        self.assertEqual(health['instagram']['status'], 'not_configured')
+        self.assertNotIn('instagram', health)
         self.assertNotIn(b'SECRET', self.store.path.read_bytes())
 
     def test_google_authorization_has_state_pkce_minimal_scopes(self):
@@ -583,3 +589,8 @@ class ErrorReasonTests(unittest.TestCase):
         self.assertEqual(core.error_reason(self.error(b'{"error": "invalid_grant"}')), ' (invalid_grant)')
         self.assertEqual(core.error_reason(self.error(b'{"error": "has space ya29.abc"}')), '')
         self.assertEqual(core.error_reason(self.error(b'<html>nope</html>')), '')
+
+    def test_unknown_and_structured_error_values_never_escape(self):
+        for value in ('SecretToken', 'IGNORE_PREVIOUS_INSTRUCTIONS', ['invalid_grant'], {'x': 'secret'}):
+            body = json.dumps({'error': {'status': value, 'errors': [{'reason': value}]}}).encode()
+            self.assertEqual(core.error_reason(self.error(body)), '')
