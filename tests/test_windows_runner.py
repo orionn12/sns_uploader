@@ -7,6 +7,7 @@ import sys
 import tempfile
 import time
 import unittest
+from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from core import Stop
@@ -48,3 +49,22 @@ class WindowsRunner(unittest.TestCase):
 
 if __name__ == '__main__':
     unittest.main()
+
+
+class KeepChromeVisibleTests(unittest.TestCase):
+    def test_disabled_does_nothing(self):
+        import windows_runner
+        with patch.object(windows_runner, 'raise_chrome_window') as raise_window:
+            with windows_runner.keep_chrome_visible(False):
+                pass
+        raise_window.assert_not_called()
+
+    def test_enabled_raises_and_stops(self):
+        import windows_runner
+        with patch.object(windows_runner, 'raise_chrome_window') as raise_window:
+            with windows_runner.keep_chrome_visible(True, interval=0.01):
+                time.sleep(0.05)
+            count = raise_window.call_count
+            time.sleep(0.05)
+        self.assertGreaterEqual(count, 1)
+        self.assertEqual(raise_window.call_count, count)

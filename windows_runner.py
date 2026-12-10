@@ -6,6 +6,7 @@ import os
 import subprocess
 import threading
 import time
+from contextlib import contextmanager
 
 from core import Stop
 
@@ -134,3 +135,57 @@ def run_guarded(command, timeout, output_limit=4 * 1024 * 1024, env=None, cwd=No
     if overflow.is_set():
         raise Stop('Runner output limit reached; outcome unknown, no automatic resend.')
     return returncode, buffers[0].decode('utf-8', errors='replace')
+
+
+def raise_chrome_window():
+    """Restore and raise a visible top-level Chrome window so its active tab is painted (no clicks or keys)."""
+    user32 = ctypes.WinDLL('user32', use_last_error=True)
+    found = []
+    proc = ctypes.WINFUNCTYPE(wintypes.BOOL, wintypes.HWND, wintypes.LPARAM)
+
+    def each(hwnd, _):
+        if user32.IsWindowVisible(hwnd):
+            cls = ctypes.create_unicode_buffer(64)
+            user32.GetClassNameW(hwnd, cls, 64)
+            title = ctypes.create_unicode_buffer(512)
+            user32.GetWindowTextW(hwnd, title, 512)
+            if cls.value == 'Chrome_WidgetWin_1' and title.value.endswith(' - Google Chrome'):
+                found.append(hwnd)
+        return True
+
+    user32.EnumWindows(proc(each), 0)
+    if not found:
+        return False
+    hwnd = found[0]
+    if user32.IsIconic(hwnd):
+        user32.ShowWindow(hwnd, 9)  # SW_RESTORE
+    # Bring it above other windows without taking focus or sending keys: Chrome only needs to be unoccluded.
+    flags = 0x0001 | 0x0002 | 0x0010  # SWP_NOSIZE | SWP_NOMOVE | SWP_NOACTIVATE
+    user32.SetWindowPos(hwnd, wintypes.HWND(-1), 0, 0, 0, 0, flags)  # HWND_TOPMOST
+    user32.SetWindowPos(hwnd, wintypes.HWND(-2), 0, 0, 0, 0, flags)  # HWND_NOTOPMOST (stays on top for now)
+    return True
+
+
+@contextmanager
+def keep_chrome_visible(enabled, interval=8):
+    if not enabled or os.name != 'nt':
+        yield
+        return
+    stop = threading.Event()
+
+    def loop():
+        while True:
+            try:
+                raise_chrome_window()
+            except Exception:
+                pass
+            if stop.wait(interval):
+                return
+
+    thread = threading.Thread(target=loop, daemon=True)
+    thread.start()
+    try:
+        yield
+    finally:
+        stop.set()
+        thread.join(timeout=interval + 1)
