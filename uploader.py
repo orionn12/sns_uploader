@@ -9,6 +9,7 @@ import sys
 
 from core import HTTP, MANUAL_PLATFORMS, PLATFORMS, ROOT, Stop, Store, Vault, canonical_public_url, inspect_asset, job_public_url, json_bytes, lock, notify, prepare_manual, validate_payload
 from auth import connect, refresh_all
+from overlay import MARKS, decorate
 from providers import publish, verify
 
 
@@ -25,6 +26,10 @@ def parser():
     draft.add_argument('--privacy', choices=('public', 'unlisted', 'private'))
     draft.add_argument('--made-for-kids', choices=('yes', 'no'))
     draft.add_argument('--synthetic', choices=('yes', 'no'))
+    item = commands.add_parser('decorate')
+    item.add_argument('--platform', choices=tuple(MARKS), required=True)
+    item.add_argument('--asset', required=True)
+    item.add_argument('--output')
     approve = commands.add_parser('approve')
     approve.add_argument('--job', required=True)
     approve.add_argument('--reference', required=True)
@@ -74,6 +79,8 @@ def main(argv=None):
             payload.update(title=args.title, subreddit=(args.subreddit or '').removeprefix('r/'))
         validate_payload(payload)
         return {'job': Store().create(payload), 'status': 'draft', 'authorized': False}
+    if args.command == 'decorate':
+        return decorate(args.asset, args.platform, args.output)
     if args.command == 'configure':
         # Secrets come through stdin, never command-line arguments or printed output.
         value = json.load(sys.stdin)
