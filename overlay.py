@@ -33,11 +33,23 @@ def media_tool(name):
     return found
 
 
-def placement(width, height):
-    """Overlay width, x and y: top right, below the apps' search/tab bar and above their button column."""
-    size = round(min(width, height) * 0.28 / 2) * 2
-    top = 0.12 if height > width * 1.2 else 0.04
-    return size, width - size - round(width * 0.04), round(height * top)
+def placement(width, height, platform):
+    """Overlay width, x and y: small, top right, just below the apps' search/tab bar.
+
+    The top 22% of the overlay is room for the "selected" effect, so on 1080x1920 the mark itself
+    starts at about 150 px (TikTok, YouTube) or 215 px (Instagram, whose top bar is taller).
+    """
+    size = round(min(width, height) * 0.22 / 2) * 2
+    top = (0.08 if platform == 'instagram' else 0.047) if height > width * 1.2 else 0.02
+    return size, width - size - round(width * 0.01), round(height * top)
+
+
+def start_time(duration):
+    """Seconds without marks at the beginning, so that cover pictures stay clean.
+
+    Apps use the first frames; Windows Explorer was measured to use the frame at about 15% of the video.
+    """
+    return round(min(max(3.0, duration * 0.17), duration * 0.25, 10.0), 2)
 
 
 def decorate(asset, platform, output=None, *, timeout=1800):
@@ -59,12 +71,13 @@ def decorate(asset, platform, output=None, *, timeout=1800):
             raise Stop('The output must be an absolute .mp4 path in an existing folder.')
     if target.exists():
         raise Stop('The output file already exists; nothing was overwritten.')
-    size, x, y = placement(source['media']['width'], source['media']['height'])
+    size, x, y = placement(source['media']['width'], source['media']['height'], platform)
+    start = start_time(source['media']['duration'])
     part = target.with_name(f'.{uuid.uuid4().hex}.part.mp4')
     command = [media_tool('ffmpeg'), '-v', 'error', '-nostdin', '-n', '-i', str(src),
                # The native VP9 decoder drops the alpha channel, libvpx keeps it.
                '-stream_loop', '-1', '-c:v', 'libvpx-vp9', '-i', str(marks),
-               '-filter_complex', f'[1:v]scale={size}:-2[m];[0:v][m]overlay={x}:{y}:shortest=1,format=yuv420p[v]',
+               '-filter_complex', f'[1:v]scale={size}:-2,fade=t=in:st=0:d=0.4:alpha=1,setpts=PTS+{start}/TB[m];[0:v][m]overlay={x}:{y}:shortest=1,format=yuv420p[v]',
                '-map', '[v]', '-map', '0:a?', '-c:v', 'libx264', '-preset', 'medium', '-crf', '18',
                '-c:a', 'copy', '-movflags', '+faststart', str(part)]
     try:
@@ -84,4 +97,4 @@ def decorate(asset, platform, output=None, *, timeout=1800):
     finally:
         part.unlink(missing_ok=True)
     return {'status': 'decorated', 'platform': platform, 'asset': str(target), 'asset_sha256': result['asset_sha256'],
-            'asset_bytes': result['asset_bytes'], 'source_sha256': source['asset_sha256'], 'marks': list(MARKS[platform])}
+            'asset_bytes': result['asset_bytes'], 'source_sha256': source['asset_sha256'], 'marks': list(MARKS[platform]), 'marks_start': start}

@@ -15,11 +15,12 @@ from PIL import Image, ImageChops, ImageDraw, ImageFilter
 from overlay import ASSETS, MARKS, media_tool
 
 FPS = 30
-TURN, HOLD, LEAVE = 45, 24, 6  # 75 frames = 2.5 seconds per mark
+TURN, HOLD, LEAVE = 40, 30, 5  # 75 frames = 2.5 seconds per mark
 WIDTH, HEIGHT = 320, 368
 S = 3  # supersampling
 W, H = WIDTH * S, HEIGHT * S
 RING = (120, 200, 255)
+MARK_SIZE, MARK_Y, RING_Y = 0.46, 0.42, 0.80  # the room around the mark is for the selected effect
 # body, rim, opacity: clear -> white -> blue -> green -> red
 COLORS = [((235, 245, 255), (255, 255, 255), 80), ((250, 250, 255), (210, 225, 255), 235),
           ((60, 140, 255), (170, 215, 255), 240), ((40, 200, 120), (170, 255, 205), 240),
@@ -31,6 +32,8 @@ def color_at(t):
     position = min(max(t, 0), 1) * (len(COLORS) - 1)
     i = min(int(position), len(COLORS) - 2)
     k = min(max((position - i - 0.6) / 0.4, 0), 1)
+    if i == len(COLORS) - 2:
+        k = 0  # stays green (no muddy green-red mix); the selected flash switches to red
     a, b = COLORS[i], COLORS[i + 1]
 
     def mix(x, y):
@@ -114,14 +117,14 @@ def glow(image, color, radius, strength):
 def ring():
     layer = Image.new('RGBA', (W, H), (0, 0, 0, 0))
     d = ImageDraw.Draw(layer)
-    cx, cy = W / 2, H * 0.86
-    d.ellipse([cx - W * 0.27, cy - H * 0.042, cx + W * 0.27, cy + H * 0.042], fill=RING + (70,))
+    cx, cy = W / 2, H * RING_Y
+    d.ellipse([cx - W * 0.22, cy - H * 0.035, cx + W * 0.22, cy + H * 0.035], fill=RING + (70,))
     for scale, alpha, width in ((1, 150, 4), (0.84, 200, 3), (0.68, 245, 2)):
-        rx, ry = W * 0.40 * scale, H * 0.068 * scale
+        rx, ry = W * 0.33 * scale, H * 0.056 * scale
         d.ellipse([cx - rx, cy - ry, cx + rx, cy + ry], outline=RING + (alpha,), width=width * S)
     # A soft dark backdrop keeps the marks readable on busy or bright game scenes.
     shade = Image.new('L', (W, H), 0)
-    ImageDraw.Draw(shade).ellipse([W * 0.13, H * 0.09, W * 0.87, H * 0.93], fill=165)
+    ImageDraw.Draw(shade).ellipse([W * 0.19, H * 0.15, W * 0.81, H * 0.87], fill=165)
     out = Image.new('RGBA', (W, H), (8, 10, 24, 0))
     out.putalpha(shade.filter(ImageFilter.GaussianBlur(15 * S)))
     out.alpha_composite(glow(layer, RING, 9 * S, 1.6))
@@ -129,38 +132,84 @@ def ring():
     return out
 
 
+def keyed(k, keys):
+    """Smooth interpolation between (time, value) keys."""
+    for (t0, v0), (t1, v1) in zip(keys, keys[1:]):
+        if k <= t1:
+            u = min(max((k - t0) / (t1 - t0), 0), 1)
+            return v0 + (v1 - v0) * u * u * (3 - 2 * u)
+    return keys[-1][1]
+
+
+def impact(k, cx, cy):
+    """The "selected" effect behind the mark: flash, two shock waves, flying sparks, floor ring."""
+    out = Image.new('RGBA', (W, H), (0, 0, 0, 0))
+    flash = keyed(k, ((0, 0.5), (0.1, 1), (0.5, 0)))
+    if flash > 0.02:
+        light = Image.new('L', (W, H), 0)
+        r = W * 0.30
+        ImageDraw.Draw(light).ellipse([cx - r, cy - r, cx + r, cy + r], fill=int(235 * flash))
+        layer = Image.new('RGBA', (W, H), (255, 215, 170, 0))
+        layer.putalpha(light.filter(ImageFilter.GaussianBlur(14 * S)))
+        out.alpha_composite(layer)
+    lines = Image.new('RGBA', (W, H), (0, 0, 0, 0))
+    d = ImageDraw.Draw(lines)
+    for delay, color in ((0.0, (255, 255, 255)), (0.16, (255, 90, 115))):
+        p = (k - delay) / 0.55
+        if 0 < p < 1:
+            r = W * (0.17 + 0.30 * (1 - (1 - p) ** 2))
+            d.ellipse([cx - r, cy - r, cx + r, cy + r], outline=color + (int(255 * (1 - p)),), width=max(1, round(8 * S * (1 - p))))
+    p = min(k / 0.8, 1)
+    if p < 1:
+        far = 1 - (1 - p) ** 2.2
+        for n in range(14):
+            a = math.radians(n * 360 / 14 + 13)
+            outer = W * (0.22 + (0.25 if n % 2 else 0.19) * far)
+            inner = outer - W * 0.10 * (1 - p)
+            color = (255, 225, 90) if n % 2 else (255, 120, 140)
+            x, y, r = cx + outer * math.cos(a), cy + outer * math.sin(a), 4.5 * S * (1 - p * 0.6)
+            fade = int(255 * (1 - p ** 3))
+            d.line([(cx + inner * math.cos(a), cy + inner * math.sin(a)), (x, y)], fill=color + (fade,), width=4 * S)
+            d.ellipse([x - r, y - r, x + r, y + r], fill=color + (fade,))
+    floor = keyed(k, ((0, 0.4), (0.1, 1), (0.9, 0)))
+    if floor > 0.02:
+        rx, ry = W * (0.33 + 0.12 * k), H * (0.056 + 0.02 * k)
+        y = H * RING_Y
+        d.ellipse([cx - rx, y - ry, cx + rx, y + ry], outline=(255, 110, 130, int(255 * floor)), width=5 * S)
+    out.alpha_composite(glow(lines, (255, 120, 110), 5 * S, 1.3))
+    out.alpha_composite(lines)
+    return out
+
+
 def frame(kind, base, index):
+    k, scale = None, 1
     if index < TURN:
         t = (index + 1) / TURN
         turn = math.sin((1 - (1 - t) ** 1.6) * 2.5 * math.pi)  # enters edge-on, slows down facing the viewer
-        color, burst = color_at(t), 0
+        color = color_at(t)
     elif index < TURN + HOLD:
         k = (index - TURN) / HOLD
-        turn, color, burst = 1, COLORS[-1], math.sin(math.pi * min(k * 1.15, 1))
+        turn, color = 1, COLORS[-1]
+        scale = keyed(k, ((0, 0.82), (0.16, 1.38), (0.36, 0.94), (0.5, 1.07), (0.64, 1), (1, 1)))
     else:
-        k = (index - TURN - HOLD + 1) / LEAVE
-        turn, color, burst = math.cos(k * math.pi / 2), COLORS[-1], 0
+        turn, color = math.cos((index - TURN - HOLD + 1) / LEAVE * math.pi / 2), COLORS[-1]
     canvas = base.copy()
     beam = Image.new('RGBA', (W, H), (0, 0, 0, 0))
-    ImageDraw.Draw(beam).polygon([(W * 0.30, H * 0.86), (W * 0.70, H * 0.86), (W * 0.60, H * 0.3), (W * 0.40, H * 0.3)], fill=color[1] + (50,))
+    ImageDraw.Draw(beam).polygon([(W * 0.34, H * RING_Y), (W * 0.66, H * RING_Y), (W * 0.58, H * 0.32), (W * 0.42, H * 0.32)], fill=color[1] + (50,))
     canvas.alpha_composite(beam.filter(ImageFilter.GaussianBlur(9 * S)))
-    size = int(W * 0.56)
-    cy = H * 0.40
+    cx, cy = W / 2, H * MARK_Y
+    if k is not None:
+        canvas.alpha_composite(impact(k, cx, cy))
+    size = round(W * MARK_SIZE * scale)
     image = draw_mark(kind, size, color).resize((max(2, round(size * abs(turn))), size), Image.LANCZOS)
     layer = Image.new('RGBA', (W, H), (0, 0, 0, 0))
     layer.alpha_composite(image, ((W - image.width) // 2, round(cy - size / 2)))
     canvas.alpha_composite(glow(layer, (0, 0, 0), 2 * S, 1.6))  # thin dark outline
-    canvas.alpha_composite(glow(layer, color[0], 8 * S, 1.2 if index >= TURN else 0.8))
+    canvas.alpha_composite(glow(layer, color[0], 8 * S, 1.3 if index >= TURN else 0.8))
     canvas.alpha_composite(layer)
-    if burst > 0.02:
-        rays = Image.new('RGBA', (W, H), (0, 0, 0, 0))
-        d = ImageDraw.Draw(rays)
-        for k in range(9):  # upper side only, so no ray crosses the ring
-            a = math.radians(170 + k * 25)
-            inner, outer = W * 0.37, W * (0.37 + 0.065 * burst)
-            d.line([(W / 2 + inner * math.cos(a), cy + inner * math.sin(a)),
-                    (W / 2 + outer * math.cos(a), cy + outer * math.sin(a))], fill=(255, 225, 110, int(240 * burst)), width=4 * S)
-        canvas.alpha_composite(rays)
+    white = keyed(k, ((0, 0.9), (0.08, 0.8), (0.3, 0))) if k is not None else 0
+    if white > 0.02:
+        canvas.alpha_composite(glow(layer, (255, 255, 255), 0, white))
     return canvas.resize((WIDTH, HEIGHT), Image.LANCZOS)
 
 
@@ -193,6 +242,6 @@ if __name__ == '__main__':
     if len(sys.argv) > 1:
         sheet = Image.new('RGBA', (WIDTH * 6, HEIGHT * len(done)), (30, 34, 60, 255))
         for row, kind in enumerate(done):
-            for column, index in enumerate((4, 14, 24, 34, 56, 72)):
+            for column, index in enumerate((12, 32, 41, 45, 50, 56)):
                 sheet.alpha_composite(done[kind][index], (column * WIDTH, row * HEIGHT))
         sheet.convert('RGB').save(Path(sys.argv[1]) / 'marks_sheet.png')
