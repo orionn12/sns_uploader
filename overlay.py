@@ -45,11 +45,8 @@ def placement(width, height, platform):
 
 
 def start_time(duration):
-    """Seconds without marks at the beginning, so that cover pictures stay clean.
-
-    Apps use the first frames; Windows Explorer was measured to use the frame at about 15% of the video.
-    """
-    return round(min(max(3.0, duration * 0.17), duration * 0.25, 10.0), 2)
+    """Seconds without marks at the beginning: the first frames are the usual cover picture."""
+    return round(min(1.0, duration * 0.25), 2)
 
 
 def decorate(asset, platform, output=None, *, timeout=1800):

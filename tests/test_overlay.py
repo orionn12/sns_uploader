@@ -25,10 +25,7 @@ class PlacementTests(unittest.TestCase):
             self.assertGreaterEqual(y + size * 1.15 * 0.22, 210 if platform == 'instagram' else 145)
 
     def test_marks_wait_until_after_the_cover_frames(self):
-        for duration in (8, 15, 36.9, 58):
-            self.assertGreater(overlay.start_time(duration), duration * 0.16)
-            self.assertLess(overlay.start_time(duration), duration * 0.3)
-        self.assertEqual(overlay.start_time(600), 10)
+        self.assertEqual(overlay.start_time(36.9), 1.0)
         self.assertEqual(overlay.start_time(2), 0.5)
 
     def test_every_platform_has_four_marks_and_an_asset(self):
