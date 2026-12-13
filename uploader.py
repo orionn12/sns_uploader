@@ -7,7 +7,7 @@ import os
 from pathlib import Path
 import sys
 
-from core import HTTP, MANUAL_PLATFORMS, PLATFORMS, ROOT, Stop, Store, Vault, bilingual_caption, canonical_public_url, inspect_asset, inspect_cover, inspect_localizations, job_public_url, json_bytes, lock, notify, prepare_manual, validate_payload
+from core import HTTP, MANUAL_PLATFORMS, PLATFORMS, ROOT, Stop, Store, Vault, canonical_public_url, inspect_asset, inspect_cover, inspect_localizations, job_public_url, json_bytes, lock, notify, prepare_manual, validate_payload
 from auth import connect, refresh_all
 from overlay import MARKS, decorate
 from providers import publish, verify
@@ -21,7 +21,7 @@ def parser():
     draft.add_argument('--account', required=True)
     draft.add_argument('--asset', required=True)
     draft.add_argument('--cover')
-    draft.add_argument('--localizations', help='JSON file with the title and description in every language (YouTube: registered per language; TikTok/Instagram: English is added to the caption)')
+    draft.add_argument('--localizations', help='YouTube only: JSON file with the title and description in every language')
     draft.add_argument('--text', required=True)
     draft.add_argument('--title')
     draft.add_argument('--subreddit')
@@ -76,13 +76,7 @@ def main(argv=None):
         if args.cover:
             payload.update(inspect_cover(args.cover))
         if args.localizations:
-            texts = inspect_localizations(args.localizations)
-            if args.platform == 'youtube':
-                payload['localizations'] = texts
-            elif args.platform in ('tiktok', 'instagram'):
-                payload['text'] = bilingual_caption(args.text, texts)
-            else:
-                raise Stop('Translations are used for YouTube, TikTok and Instagram only.')
+            payload['localizations'] = inspect_localizations(args.localizations)
         if args.platform == 'youtube':
             payload.update(title=args.title, privacy=args.privacy,
                            made_for_kids=None if args.made_for_kids is None else args.made_for_kids == 'yes',
