@@ -24,10 +24,6 @@ class PlacementTests(unittest.TestCase):
             size, _, y = overlay.placement(1080, 1920, platform)
             self.assertGreaterEqual(y + size * 1.15 * 0.22, 210 if platform == 'instagram' else 145)
 
-    def test_marks_wait_until_after_the_cover_frames(self):
-        self.assertEqual(overlay.start_time(36.9), 1.0)
-        self.assertEqual(overlay.start_time(2), 0.5)
-
     def test_every_platform_has_four_marks_and_an_asset(self):
         self.assertEqual(set(overlay.MARKS), {'youtube', 'tiktok', 'instagram'})
         for platform, marks in overlay.MARKS.items():
@@ -76,7 +72,9 @@ class DecorateTests(unittest.TestCase):
                 self.assertEqual(sha256(source), before)
                 self.assertNotEqual(result['asset_sha256'], before)
                 a, b = self.pixels(source, '0.3'), self.pixels(out, '0.3')
-                self.assertLess(max(abs(p - q) for p, q in zip(a, b)), 6)  # nothing on the cover frames
+                self.assertGreater(sum(abs(p - q) > 25 for p, q in zip(a, b)), 100)  # marks from the start
+                a, b = self.pixels(source, '0.5'), self.pixels(Path(result['cover']), '0')
+                self.assertLess(max(abs(p - q) for p, q in zip(a, b)), 8)  # the cover has none
                 a, b = self.pixels(source), self.pixels(out)
                 size, x, y = overlay.placement(180, 320, 'youtube')
                 changed = [(i % 180, i // 180) for i in range(len(a)) if abs(a[i] - b[i]) > 25]

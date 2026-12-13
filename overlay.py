@@ -44,9 +44,12 @@ def placement(width, height, platform):
     return size, width - size - round(width * 0.01), round(height * top)
 
 
-def start_time(duration):
-    """Seconds without marks at the beginning: the first frames are the usual cover picture."""
-    return round(min(1.0, duration * 0.25), 2)
+def write_cover(src, cover, duration):
+    """A still from the original, so the cover picture has no marks although the video shows them from the start."""
+    done = subprocess.run([media_tool('ffmpeg'), '-v', 'error', '-nostdin', '-n', '-ss', f'{min(2.0, duration * 0.25):.2f}', '-i', str(src),
+                           '-frames:v', '1', '-q:v', '2', str(cover)], capture_output=True, timeout=120, creationflags=0x08000000 if os.name == 'nt' else 0)
+    if done.returncode or not cover.is_file():
+        raise Stop('The cover picture could not be made; the original is unchanged.')
 
 
 def decorate(asset, platform, output=None, *, timeout=1800):
@@ -66,15 +69,15 @@ def decorate(asset, platform, output=None, *, timeout=1800):
         target = Path(output)
         if not target.is_absolute() or target.suffix.lower() != '.mp4' or not target.parent.is_dir():
             raise Stop('The output must be an absolute .mp4 path in an existing folder.')
-    if target.exists():
+    cover = target.with_name(target.stem + '_cover.jpg')
+    if target.exists() or cover.exists():
         raise Stop('The output file already exists; nothing was overwritten.')
     size, x, y = placement(source['media']['width'], source['media']['height'], platform)
-    start = start_time(source['media']['duration'])
     part = target.with_name(f'.{uuid.uuid4().hex}.part.mp4')
     command = [media_tool('ffmpeg'), '-v', 'error', '-nostdin', '-n', '-i', str(src),
                # The native VP9 decoder drops the alpha channel, libvpx keeps it.
                '-stream_loop', '-1', '-c:v', 'libvpx-vp9', '-i', str(marks),
-               '-filter_complex', f'[1:v]scale={size}:-2,fade=t=in:st=0:d=0.4:alpha=1,setpts=PTS+{start}/TB[m];[0:v][m]overlay={x}:{y}:shortest=1,format=yuv420p[v]',
+               '-filter_complex', f'[1:v]scale={size}:-2[m];[0:v][m]overlay={x}:{y}:shortest=1,format=yuv420p[v]',
                '-map', '[v]', '-map', '0:a?', '-c:v', 'libx264', '-preset', 'medium', '-crf', '18',
                '-c:a', 'copy', '-movflags', '+faststart', str(part)]
     try:
@@ -90,8 +93,9 @@ def decorate(asset, platform, output=None, *, timeout=1800):
             raise Stop('The decorated video does not match the original length, size or audio.')
         if sha256(src) != source['asset_sha256']:
             raise Stop('The original changed while the marks were being added.')
+        write_cover(src, cover, before['duration'])
         part.rename(target)  # fails on Windows if another run created it meanwhile
     finally:
         part.unlink(missing_ok=True)
     return {'status': 'decorated', 'platform': platform, 'asset': str(target), 'asset_sha256': result['asset_sha256'],
-            'asset_bytes': result['asset_bytes'], 'source_sha256': source['asset_sha256'], 'marks': list(MARKS[platform]), 'marks_start': start}
+            'asset_bytes': result['asset_bytes'], 'source_sha256': source['asset_sha256'], 'marks': list(MARKS[platform]), 'cover': str(cover)}

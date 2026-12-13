@@ -141,37 +141,51 @@ def keyed(k, keys):
     return keys[-1][1]
 
 
-def impact(k, cx, cy):
-    """The "selected" effect behind the mark. Its parts never share the same place:
-    a short flash inside, then one ring that stays above the pedestal, then sparks outside that ring."""
+# The "selected" effect; each one uses a single kind of shape so that light and circles never mix.
+STYLES = ('ring', 'rings', 'sparks', 'floor', 'flash')
+STYLE = 'ring'
+
+
+def impact(k, cx, cy, style):
     out = Image.new('RGBA', (W, H), (0, 0, 0, 0))
-    flash = keyed(k, ((0, 0.6), (0.06, 1), (0.26, 0)))
-    if flash > 0.02:
+    d = ImageDraw.Draw(out)
+
+    def ease(p):
+        return 1 - (1 - p) ** 2.2
+    if style in ('ring', 'rings'):  # thin circles with no glow; they stay above the pedestal
+        for delay, color in ((0.14, (255, 95, 120)), (0.34, (255, 190, 200)))[:2 if style == 'rings' else 1]:
+            p = (k - delay) / 0.56
+            if 0 < p < 1:
+                r = W * (0.25 + 0.11 * ease(p))
+                d.ellipse([cx - r, cy - r, cx + r, cy + r], outline=color + (int(255 * (1 - p ** 2)),), width=max(1, round(7 * S * (1 - p * 0.75))))
+    elif style == 'sparks':  # upper side only, so no spark crosses the pedestal
+        p = (k - 0.12) / 0.68
+        if 0 < p < 1:
+            for n in range(9):
+                a = math.radians(170 + n * 25)
+                outer = W * (0.33 + 0.12 * ease(p))
+                inner = outer - W * 0.07 * (1 - p * 0.6)
+                x, y, r = cx + outer * math.cos(a), cy + outer * math.sin(a), 4.5 * S * (1 - p * 0.5)
+                color = (255, 225, 90, int(255 * (1 - p ** 3)))
+                d.line([(cx + inner * math.cos(a), cy + inner * math.sin(a)), (x, y)], fill=color, width=5 * S)
+                d.ellipse([x - r, y - r, x + r, y + r], fill=color)
+    elif style == 'floor':  # the pedestal itself turns red and sends out flat ripples
+        y = H * RING_Y
+        level = keyed(k, ((0, 0), (0.12, 1), (0.55, 1), (1, 0)))
+        rx, ry = W * 0.33, H * 0.056
+        d.ellipse([cx - rx, y - ry, cx + rx, y + ry], fill=(255, 70, 100, int(150 * level)), outline=(255, 130, 150, int(255 * level)), width=5 * S)
+        for delay in (0.1, 0.32):
+            p = (k - delay) / 0.5
+            if 0 < p < 1:
+                grow = 1 + 0.42 * ease(p)
+                d.ellipse([cx - rx * grow, y - ry * grow, cx + rx * grow, y + ry * grow], outline=(255, 120, 140, int(255 * (1 - p))), width=4 * S)
+    elif style == 'flash':  # soft light only
+        level = keyed(k, ((0, 0.5), (0.12, 1), (0.75, 0)))
         light = Image.new('L', (W, H), 0)
-        r = W * 0.22
-        ImageDraw.Draw(light).ellipse([cx - r, cy - r, cx + r, cy + r], fill=int(230 * flash))
-        layer = Image.new('RGBA', (W, H), (255, 225, 190, 0))
-        layer.putalpha(light.filter(ImageFilter.GaussianBlur(12 * S)))
-        out.alpha_composite(layer)
-    lines = Image.new('RGBA', (W, H), (0, 0, 0, 0))
-    d = ImageDraw.Draw(lines)
-    p = (k - 0.12) / 0.46
-    if 0 < p < 1:
-        r = W * (0.26 + 0.08 * (1 - (1 - p) ** 2))
-        d.ellipse([cx - r, cy - r, cx + r, cy + r], outline=(255, 120, 140, int(255 * (1 - p ** 2))), width=max(1, round(6 * S * (1 - p * 0.8))))
-    p = (k - 0.2) / 0.6
-    if 0 < p < 1:
-        far = 1 - (1 - p) ** 2.2
-        for n in range(9):  # upper side only, so no spark crosses the pedestal
-            a = math.radians(170 + n * 25)
-            outer = W * (0.39 + 0.07 * far)
-            inner = max(W * 0.375, outer - W * 0.06 * (1 - p * 0.5))
-            x, y, r = cx + outer * math.cos(a), cy + outer * math.sin(a), 4 * S * (1 - p * 0.5)
-            color = (255, 225, 90, int(255 * (1 - p ** 3)))
-            d.line([(cx + inner * math.cos(a), cy + inner * math.sin(a)), (x, y)], fill=color, width=5 * S)
-            d.ellipse([x - r, y - r, x + r, y + r], fill=color)
-    out.alpha_composite(glow(lines, (255, 150, 110), 3 * S, 0.8))
-    out.alpha_composite(lines)
+        r = W * 0.26
+        ImageDraw.Draw(light).ellipse([cx - r, cy - r, cx + r, cy + r], fill=int(235 * level))
+        out = Image.new('RGBA', (W, H), (255, 205, 130, 0))
+        out.putalpha(light.filter(ImageFilter.GaussianBlur(16 * S)))
     return out
 
 
@@ -193,15 +207,15 @@ def frame(kind, base, index):
     canvas.alpha_composite(beam.filter(ImageFilter.GaussianBlur(9 * S)))
     cx, cy = W / 2, H * MARK_Y
     if k is not None:
-        canvas.alpha_composite(impact(k, cx, cy))
+        canvas.alpha_composite(impact(k, cx, cy, STYLE))
     size = round(W * MARK_SIZE * scale)
     image = draw_mark(kind, size, color).resize((max(2, round(size * abs(turn))), size), Image.LANCZOS)
     layer = Image.new('RGBA', (W, H), (0, 0, 0, 0))
     layer.alpha_composite(image, ((W - image.width) // 2, round(cy - size / 2)))
     canvas.alpha_composite(glow(layer, (0, 0, 0), 2 * S, 1.6))  # thin dark outline
-    canvas.alpha_composite(glow(layer, color[0], 8 * S, 1.3 if index >= TURN else 0.8))
+    canvas.alpha_composite(glow(layer, color[0], 8 * S, 1.2 if STYLE == 'flash' and index >= TURN else 0.8))
     canvas.alpha_composite(layer)
-    white = keyed(k, ((0, 0.9), (0.08, 0.8), (0.3, 0))) if k is not None else 0
+    white = keyed(k, ((0, 0.9), (0.08, 0.8), (0.3, 0))) if k is not None and STYLE == 'flash' else 0
     if white > 0.02:
         canvas.alpha_composite(glow(layer, (255, 255, 255), 0, white))
     return canvas.resize((WIDTH, HEIGHT), Image.LANCZOS)
