@@ -17,7 +17,7 @@ from core import Stop, data_dir, inspect_asset, sha256
 ASSETS = Path(__file__).resolve().parent / 'assets'
 # Order of appearance, 2.5 seconds each (user decision 2026-12-12).
 MARKS = {
-    'youtube': ('like', 'comment', 'follow', 'bell'),
+    'youtube': ('heart', 'comment', 'save', 'follow'),  # Shorts show a heart and a save button (user, 2026-12-13)
     'tiktok': ('heart', 'comment', 'save', 'follow'),
     'instagram': ('heart', 'comment', 'save', 'follow'),
 }
