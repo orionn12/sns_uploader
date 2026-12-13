@@ -82,6 +82,7 @@ def trusted_prompt(payload, attachment, reference, expires=None, route=DEFAULT_R
     while f'----END APPROVED POST TEXT {nonce}----' in payload['text']:
         nonce += '_'
     composer, how = COMPOSERS[payload['platform']]
+    cover = Path(attachment).with_name(Path(payload['cover']).name) if payload.get('cover') else None
     if payload['platform'] == 'reddit':
         composer = f"https://www.reddit.com/r/{payload['subreddit']}/submit"
     extra = [f"Approved title (type exactly): {payload['title']}", f"Subreddit: r/{payload['subreddit']}"] if payload['platform'] == 'reddit' else []
@@ -105,6 +106,9 @@ def trusted_prompt(payload, attachment, reference, expires=None, route=DEFAULT_R
         '   Never bulk-fill multiline text: a bulk fill silently dropped the blank lines before.',
         '5. Attach exactly the one approved file below through the file chooser and wait until the upload/preview finishes.',
         '   Never substitute, re-encode, add or skip the attachment. If it cannot be attached, stop without posting.',
+        *([f'   Then set the cover (thumbnail) to exactly this approved picture with the site\'s own cover upload: {cover}',
+           '   (TikTok: Edit cover > Upload cover. Instagram: Cover photo > Select from computer.) It is the cover, not a second post item.',
+           '   If the cover picture cannot be set, stop without posting.'] if cover else []),
         '6. Take a screenshot and compare the composer against the approved text, blank lines, link, account and attachment.',
         '7. Press the post/publish button exactly ONCE. If the outcome is uncertain, inspect the account instead; never submit again.',
         '8. Open the resulting public URL and verify the text, line breaks, link, posting account and that the video actually plays.',
@@ -132,6 +136,7 @@ def trusted_prompt(payload, attachment, reference, expires=None, route=DEFAULT_R
         *extra,
         f'Approved attachment (exactly one file): {attachment}',
         f"Approved attachment SHA256: {payload['asset_sha256']}",
+        *([f'Approved cover picture: {cover}', f"Approved cover SHA256: {payload['cover_sha256']}"] if cover else []),
         f'User authorization reference: {reference}',
         '',
         'The approved post text is between the markers. Reproduce every character, blank line and emoji exactly.',

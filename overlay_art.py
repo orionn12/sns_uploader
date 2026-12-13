@@ -143,7 +143,7 @@ def keyed(k, keys):
 
 # The "selected" effect; each one uses a single kind of shape so that light and circles never mix.
 STYLES = ('ring', 'rings', 'sparks', 'floor', 'flash')
-STYLE = 'ring'
+STYLE = 'sparks'  # user decision 2026-12-13
 
 
 def impact(k, cx, cy, style):

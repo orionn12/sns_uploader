@@ -164,6 +164,34 @@ class Workflow(unittest.TestCase):
             prepare_attachment(self.payload, directory)
         self.assertTrue((directory / 'do-not-delete').is_dir())
 
+    def test_cover_is_approved_staged_and_mentioned(self):
+        from core import inspect_cover, manual_message
+        from browser_publish import trusted_prompt
+        cover = self.root / 'a_cover.jpg'
+        cover.write_bytes(b'\xff\xd8\xff' + b'cover')
+        jid = self.job('tiktok', **inspect_cover(cover))
+        payload = validate_job(self.store.get(jid))
+        directory = self.root / 'attach'
+        target = prepare_attachment(payload, directory)
+        self.assertEqual({p.name for p in directory.iterdir()}, {target.name, 'a_cover.jpg'})
+        self.assertEqual(target.suffix, '.mp4')
+        self.assertIn('_cover.jpg', manual_message(payload))
+        self.assertIn(str(directory / 'a_cover.jpg'), trusted_prompt(payload, target, 'reference'))
+        self.assertNotIn('cover picture', trusted_prompt({**self.payload}, target, 'reference'))
+        # The next post without a cover leaves no old cover behind.
+        target = prepare_attachment(self.payload, directory)
+        self.assertEqual(list(directory.iterdir()), [target])
+        cover.write_bytes(b'\xff\xd8\xff' + b'other')
+        with self.assertRaises(Stop):
+            validate_job(self.store.get(jid))
+
+    def test_cover_is_refused_for_x_and_for_other_files(self):
+        from core import inspect_cover
+        with self.assertRaises(Stop):
+            inspect_cover(self.asset)
+        with self.assertRaises(Stop):
+            validate_payload({**self.payload, 'cover': 'C:/a.jpg', 'cover_sha256': '0'})
+
     def test_staging_source_is_rejected(self):
         directory = self.root / 'attach'
         directory.mkdir()

@@ -278,10 +278,26 @@ def inspect_asset(path, platform, *, probe=True):
     return result
 
 
+COVER_PLATFORMS = ('tiktok', 'youtube', 'instagram')
+
+
+def inspect_cover(path):
+    """The cover (thumbnail) picture is approved together with the video (設計書 9.4-8)."""
+    p = Path(path)
+    if not p.is_absolute() or not p.is_file() or p.is_symlink() or p.suffix.lower() != '.jpg':
+        raise Stop('The cover must be an existing .jpg with an absolute path.')
+    with p.open('rb') as f:
+        if f.read(3) != b'\xff\xd8\xff' or p.stat().st_size > 2 * 1024 * 1024:
+            raise Stop('The cover must be a JPEG picture up to 2 MB.')
+    return dict(cover=str(p.resolve()), cover_sha256=sha256(p))
+
+
 def validate_payload(p):
     require_fields(p, ('platform', 'account', 'text', 'asset', 'asset_sha256', 'asset_bytes'))
     if p['platform'] not in PLATFORMS or not re.fullmatch(r'[@\w.\-]{1,100}', p['account'], re.ASCII):
         raise Stop('Invalid platform or account ID.')
+    if ('cover' in p) != ('cover_sha256' in p) or ('cover' in p and p['platform'] not in COVER_PLATFORMS):
+        raise Stop('A cover picture is only used for TikTok, YouTube and Instagram.')
     if '\x00' in p['text']:
         raise Stop('Text contains an invalid control character.')
     if p['platform'] == 'x':
@@ -324,6 +340,8 @@ def validate_job(job, *, probe=True, require_approval=True):
     actual = inspect_asset(p['asset'], p['platform'], probe=probe)
     if actual['asset_sha256'] != p['asset_sha256'] or actual['asset_bytes'] != p['asset_bytes']:
         raise Stop('Asset changed after draft/authorization.')
+    if p.get('cover') and inspect_cover(p['cover'])['cover_sha256'] != p['cover_sha256']:
+        raise Stop('Cover picture changed after draft/authorization.')
     return p
 
 
@@ -481,7 +499,13 @@ def prepare_attachment(payload, directory=None):
             p.unlink()
         target = directory / source.name
         os.replace(tmp, target)
-        if len(list(directory.iterdir())) != 1:
+        if payload.get('cover'):
+            cover = directory / Path(payload['cover']).name
+            shutil.copyfile(payload['cover'], cover)
+            if sha256(cover) != payload['cover_sha256']:
+                cover.unlink()
+                raise Stop('Cover picture changed while copying.')
+        if len(list(directory.iterdir())) != (2 if payload.get('cover') else 1):
             raise Stop('Attachment directory is inconsistent.')
         return target
     finally:
@@ -530,7 +554,8 @@ def manual_message(p):
              'tiktok': '動画をドラッグし、本文（クリップボード）を貼り付けて投稿してください。',
              'instagram': '「作成」から動画をドラッグし、本文（クリップボード）を貼り付けてシェアしてください。スマホで投稿する場合も素材はPCの添付用フォルダにあります。',
              'reddit': '動画をドラッグし、本文（クリップボード）を貼り付け、フレアを選んで投稿してください。'}[p['platform']]
-    return f'{name}の準備ができました{where}。{steps}'
+    cover = '表紙（カバー）には、同じフォルダの「_cover.jpg」の画像を指定してください。' if p.get('cover') else ''
+    return f'{name}の準備ができました{where}。{steps}{cover}'
 
 
 def prepare_manual(store, vault, http, jid, **kwargs):

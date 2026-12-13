@@ -7,7 +7,7 @@ import os
 from pathlib import Path
 import sys
 
-from core import HTTP, MANUAL_PLATFORMS, PLATFORMS, ROOT, Stop, Store, Vault, canonical_public_url, inspect_asset, job_public_url, json_bytes, lock, notify, prepare_manual, validate_payload
+from core import HTTP, MANUAL_PLATFORMS, PLATFORMS, ROOT, Stop, Store, Vault, canonical_public_url, inspect_asset, inspect_cover, job_public_url, json_bytes, lock, notify, prepare_manual, validate_payload
 from auth import connect, refresh_all
 from overlay import MARKS, decorate
 from providers import publish, verify
@@ -20,6 +20,7 @@ def parser():
     draft.add_argument('--platform', choices=PLATFORMS, required=True)
     draft.add_argument('--account', required=True)
     draft.add_argument('--asset', required=True)
+    draft.add_argument('--cover')
     draft.add_argument('--text', required=True)
     draft.add_argument('--title')
     draft.add_argument('--subreddit')
@@ -71,6 +72,8 @@ def main(argv=None):
     if args.command == 'draft':
         payload = dict(platform=args.platform, account=args.account, text=args.text,
                        **inspect_asset(args.asset, args.platform))
+        if args.cover:
+            payload.update(inspect_cover(args.cover))
         if args.platform == 'youtube':
             payload.update(title=args.title, privacy=args.privacy,
                            made_for_kids=None if args.made_for_kids is None else args.made_for_kids == 'yes',

@@ -182,7 +182,9 @@ def _publish_locked(store, vault, http, jid, *, execute=False, probe=True):
         # Revalidate immediately before the first upload, including expiry and source hash.
         validate_job(store.get(jid), probe=probe)
         state = youtube_send(store, jid, p, cfg, token, http) if provider == 'youtube' else instagram_send(store, jid, p, cfg, token, http)
-        return {'job': jid, 'status': state, 'url': store.get(jid)['public_url']}
+        # The cover is set by hand in YouTube Studio on a PC; the API route for Shorts covers is unconfirmed.
+        cover = {'cover_to_set_in_youtube_studio': p['cover']} if p.get('cover') else {}
+        return {'job': jid, 'status': state, 'url': store.get(jid)['public_url'], **cover}
     except Exception:
         current = store.get(jid)
         if current['status'] == 'claimed':
