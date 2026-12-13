@@ -126,8 +126,9 @@ def main(argv=None):
         platform = store.get(args.job)['payload']['platform']
         if args.command == 'publish' and platform != 'youtube':
             raise Stop('Only YouTube uses the official API; X/TikTok/Instagram/Reddit are prepared for the user (設計書 4-3).')
-        function = prepare_manual if args.command == 'prepare' else publish
-        return function(store, Vault(), HTTP(), args.job, execute=args.execute)
+        if args.command == 'prepare':
+            return prepare_manual(store, Vault(), HTTP(), args.job, execute=args.execute)
+        return publish(store, Vault(), HTTP(), args.job, execute=args.execute, wait=900)
     if args.command == 'verify':
         return verify(store, Vault(), HTTP(), args.job, continue_publish=args.continue_publish)
     if args.command == 'confirm-publication':

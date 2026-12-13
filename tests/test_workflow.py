@@ -353,6 +353,53 @@ class Workflow(unittest.TestCase):
         self.assertNotEqual(result['status'], 'completed')
         self.assertEqual(http.calls[1][2]['body']['status']['privacyStatus'], 'private')
 
+    def cover_job(self):
+        from core import inspect_cover
+        cover = self.root / 'a_cover.jpg'
+        cover.write_bytes(b'\xff\xd8\xff' + b'cover')
+        jid = self.job('youtube', **inspect_cover(cover))
+        p = self.store.get(jid)['payload']
+        video = {'snippet': {'channelId': 'UCfixture', 'title': p['title'], 'description': p['text']},
+                 'status': {'privacyStatus': 'private', 'uploadStatus': 'processed', 'selfDeclaredMadeForKids': False},
+                 'processingDetails': {'processingStatus': 'succeeded'}}
+        return jid, cover, ({'items': [video]}, {})
+
+    def test_youtube_cover_is_sent_once_after_processing(self):
+        jid, cover, ready = self.cover_job()
+        channel = ({'items': [{'id': 'UCfixture'}]}, {})
+        waiting = copy.deepcopy(ready)
+        waiting[0]['items'][0]['status']['uploadStatus'] = 'uploaded'
+        waiting[0]['items'][0]['processingDetails']['processingStatus'] = 'processing'
+        http = FakeHTTP([channel, ({}, {'Location': 'https://www.googleapis.com/upload/youtube/v3/videos?upload_id=fake'}),
+                         ({'id': 'abcdefghijk'}, {}), waiting, ready, ({'items': [{}]}, {})])
+        with patch('providers.time.sleep') as sleep:
+            result = publish(self.store, self.youtube_vault(), http, jid, execute=True, wait=60)
+        self.assertEqual((result['status'], result['cover'], sleep.call_count), ('uploaded_verified', 'set', 1))
+        method, url, kwargs = http.calls[-1]
+        self.assertEqual((method, url), ('POST', 'https://www.googleapis.com/upload/youtube/v3/thumbnails/set?videoId=abcdefghijk'))
+        self.assertEqual(kwargs['data'], cover.read_bytes())
+        # Checking again, also after completion, never sends the cover again.
+        for status in ('uploaded_verified', 'completed'):
+            self.store.update(jid, status, detail=self.store.get(jid)['detail'] if status != 'completed' else 'account_content_playback_confirmed')
+            again = FakeHTTP([channel, ready])
+            verify(self.store, self.youtube_vault(), again, jid)
+            self.assertTrue(all(c[0] == 'GET' for c in again.calls))
+
+    def test_youtube_cover_failure_keeps_the_posted_video_and_can_be_retried(self):
+        jid, cover, ready = self.cover_job()
+        channel = ({'items': [{'id': 'UCfixture'}]}, {})
+        self.store.update(jid, 'processing', remote_id='abcdefghijk', public_url='https://www.youtube.com/watch?v=abcdefghijk')
+        result = verify(self.store, self.youtube_vault(), FakeHTTP([channel, ready, Stop('API HTTP 403')]), jid)
+        self.assertEqual((result['status'], result['cover']), ('uploaded_verified', 'not_set'))
+        self.assertEqual(result['cover_to_set_in_youtube_studio'], str(cover.resolve()))
+        original = cover.read_bytes()
+        cover.write_bytes(b'\xff\xd8\xff' + b'other')
+        result = verify(self.store, self.youtube_vault(), FakeHTTP([channel, ready]), jid)  # changed: not sent
+        self.assertEqual(result['cover'], 'not_set')
+        cover.write_bytes(original)
+        result = verify(self.store, self.youtube_vault(), FakeHTTP([channel, ready, ({'items': [{}]}, {})]), jid)
+        self.assertEqual(result['cover'], 'set')
+
     def test_youtube_list_omits_synthetic_flag_without_blocking_completed_upload(self):
         for synthetic in (False, True):
             jid = self.job('youtube', synthetic=synthetic)

@@ -1,6 +1,9 @@
 from __future__ import annotations
 
+import hashlib
+from pathlib import Path
 import re
+import time
 import urllib.parse
 
 from auth import access_token, request_reauth, verify_account
@@ -47,6 +50,34 @@ def _youtube_send_snapshot(store, jid, payload, cfg, token, http, snapshot):
     return youtube_verify(store, jid, payload, token, http)
 
 
+COVER_SET, COVER_FAILED = '_cover_set', '_cover_not_set'
+
+
+def youtube_cover(job, payload, token, http):
+    """Send the approved cover picture. The video is already posted, so a failure is reported, not raised."""
+    try:
+        picture = Path(payload['cover']).read_bytes()
+        if hashlib.sha256(picture).hexdigest() != payload['cover_sha256']:
+            return False
+        result, _ = http.request('POST', 'https://www.googleapis.com/upload/youtube/v3/thumbnails/set?' + urllib.parse.urlencode({'videoId': job['remote_id']}),
+                                 data=picture, headers={**auth_headers(token), 'Content-Type': 'image/jpeg', 'Content-Length': str(len(picture))})
+        return bool(result.get('items'))
+    except (Stop, OSError):
+        return False
+
+
+def cover_report(job):
+    """What the user still has to do about the cover, if anything."""
+    if not job['payload'].get('cover') or job['payload']['platform'] != 'youtube':
+        return {}
+    detail = job['detail'] or ''
+    if detail.endswith(COVER_SET):
+        return {'cover': 'set'}
+    if detail.endswith(COVER_FAILED):
+        return {'cover': 'not_set', 'cover_to_set_in_youtube_studio': job['payload']['cover']}
+    return {'cover': 'unchanged' if job['status'] == 'completed' else 'pending_run_verify'}
+
+
 def youtube_verify(store, jid, payload, token, http):
     job = store.get(jid)
     if not job['remote_id']:
@@ -76,7 +107,13 @@ def youtube_verify(store, jid, payload, token, http):
         return 'verifying'
     if status.get('uploadStatus') == 'processed' and video.get('processingDetails', {}).get('processingStatus') == 'succeeded':
         # API processing and public playback are separate checks.
-        store.update(jid, 'uploaded_verified', detail='api_verified_playback_not_checked_synthetic_sent_not_readable')
+        detail = 'api_verified_playback_not_checked_synthetic_sent_not_readable'
+        if payload.get('cover'):
+            # Shorts accept a cover only after processing has succeeded. A completed job is left
+            # alone, so a cover the user changed later in YouTube Studio is never replaced.
+            done = job['status'] == 'completed' or (job['detail'] or '').endswith(COVER_SET)
+            detail += COVER_SET if done or youtube_cover(job, payload, token, http) else COVER_FAILED
+        store.update(jid, 'uploaded_verified', detail=detail)
         return 'uploaded_verified'
     store.update(jid, 'processing', detail='video_processing')
     return 'processing'
@@ -149,12 +186,12 @@ def instagram_continue(store, jid, payload, cfg, token, http, *, allow_publish=F
     return instagram_continue(store, jid, payload, cfg, token, http)
 
 
-def publish(store, vault, http, jid, *, execute=False, probe=True):
+def publish(store, vault, http, jid, *, execute=False, probe=True, wait=0):
     with lock(store.path.parent / (jid + '-operation.lock')):
-        return _publish_locked(store, vault, http, jid, execute=execute, probe=probe)
+        return _publish_locked(store, vault, http, jid, execute=execute, probe=probe, wait=wait)
 
 
-def _publish_locked(store, vault, http, jid, *, execute=False, probe=True):
+def _publish_locked(store, vault, http, jid, *, execute=False, probe=True, wait=0):
     job = store.get(jid)
     p = validate_job(job, probe=probe)
     provider = p['platform']
@@ -182,9 +219,13 @@ def _publish_locked(store, vault, http, jid, *, execute=False, probe=True):
         # Revalidate immediately before the first upload, including expiry and source hash.
         validate_job(store.get(jid), probe=probe)
         state = youtube_send(store, jid, p, cfg, token, http) if provider == 'youtube' else instagram_send(store, jid, p, cfg, token, http)
-        # The cover is set by hand in YouTube Studio on a PC; the API route for Shorts covers is unconfirmed.
-        cover = {'cover_to_set_in_youtube_studio': p['cover']} if p.get('cover') else {}
-        return {'job': jid, 'status': state, 'url': store.get(jid)['public_url'], **cover}
+        # Read-only polling until processing ends, so the cover is set in the same run. Nothing is resent.
+        deadline = time.monotonic() + wait
+        while provider == 'youtube' and state in ('processing', 'verifying') and time.monotonic() < deadline:
+            time.sleep(15)
+            state = youtube_verify(store, jid, p, token, http)
+        job = store.get(jid)
+        return {'job': jid, 'status': state, 'url': job['public_url'], **cover_report(job)}
     except Exception:
         current = store.get(jid)
         if current['status'] == 'claimed':
@@ -214,4 +255,5 @@ def _verify_locked(store, vault, http, jid, *, continue_publish=False):
             raise Stop('Only a saved, unsubmitted Instagram container can continue publishing.')
         validate_job(job)
     state = youtube_verify(store, jid, p, token, http) if provider == 'youtube' else instagram_continue(store, jid, p, cfg, token, http, allow_publish=continue_publish)
-    return {'status': state, 'url': store.get(jid)['public_url']}
+    job = store.get(jid)
+    return {'status': state, 'url': job['public_url'], **cover_report(job)}
