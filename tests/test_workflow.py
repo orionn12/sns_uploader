@@ -380,13 +380,13 @@ class Workflow(unittest.TestCase):
         result = verify(self.store, self.youtube_vault(), FakeHTTP([channel, ({'items': [missing]}, {})]), jid)
         self.assertEqual(result['status'], 'verifying')
 
-    def test_tiktok_and_instagram_captions_carry_the_main_languages(self):
-        from core import CAPTION_LANGUAGES, inspect_localizations, multilingual_caption
+    def test_tiktok_and_instagram_captions_are_japanese_then_english(self):
+        from core import bilingual_caption, inspect_localizations
         texts = inspect_localizations(Path(__file__).resolve().parents[1] / 'translations/guild_castle_war.json')
-        caption = multilingual_caption('攻城戦！\n\n#Roblox #ゲーム開発', texts)
-        self.assertTrue(caption.startswith('攻城戦！\n\nSiege the Castle'))
+        caption = bilingual_caption('攻城戦！\n\n#Roblox #ゲーム開発', texts)
+        self.assertTrue(caption.startswith('攻城戦！\n\n[Roblox] Siege the Castle'))
         self.assertTrue(caption.endswith('\n\n#Roblox #ゲーム開発'))
-        self.assertEqual(len(caption.split('\n\n')[1].split('\n')), len(CAPTION_LANGUAGES))
+        self.assertNotIn('http', caption)
         for platform in ('tiktok', 'instagram'):
             validate_payload({**self.payload, 'platform': platform, 'text': caption})
 

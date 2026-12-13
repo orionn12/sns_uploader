@@ -309,16 +309,15 @@ def check_localizations(value):
             raise Stop('Translation is outside the YouTube limits: ' + code)
 
 
-CAPTION_LANGUAGES = ('en', 'zh-CN', 'ko', 'es', 'pt', 'fr', 'de', 'ru', 'tr', 'ar', 'hi', 'bn', 'id', 'vi', 'th', 'sw')
-
-
-def multilingual_caption(text, localizations):
-    """TikTok and Instagram keep one caption per post, so the main languages follow the Japanese text, one line each."""
-    lines = [re.sub(r'^(\[Roblox\]|【Roblox】)\s*', '', localizations[code]['title']) for code in CAPTION_LANGUAGES]
+def bilingual_caption(text, localizations):
+    """TikTok and Instagram keep one caption per post and have no text per language (checked 2026-12-13),
+    so English follows the Japanese text (user decision). Links are left out: captions do not make them clickable."""
+    english = localizations['en']
+    parts = [p for p in english['description'].split('\n\n') if 'http' not in p and not p.startswith('#')]
     body, _, tags = text.rstrip().rpartition('\n')
     if not tags.startswith('#'):
         body, tags = text.rstrip(), ''
-    return '\n\n'.join(part for part in (body.rstrip(), '\n'.join(lines), tags) if part)
+    return '\n\n'.join(p for p in (body.rstrip(), english['title'] + '\n' + '\n'.join(parts), tags) if p)
 
 
 COVER_PLATFORMS = ('tiktok', 'youtube', 'instagram')
