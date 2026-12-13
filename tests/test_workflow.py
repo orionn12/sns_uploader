@@ -353,6 +353,52 @@ class Workflow(unittest.TestCase):
         self.assertNotEqual(result['status'], 'completed')
         self.assertEqual(http.calls[1][2]['body']['status']['privacyStatus'], 'private')
 
+    def test_youtube_translations_are_sent_with_the_upload_and_checked(self):
+        from core import YOUTUBE_LANGUAGES, inspect_localizations
+        path = Path(__file__).resolve().parents[1] / 'translations/guild_castle_war.json'
+        texts = inspect_localizations(path)
+        self.assertEqual(len(YOUTUBE_LANGUAGES), 83)
+        self.assertNotEqual(texts['sw']['title'], texts['en']['title'])
+        jid = self.job('youtube')
+        base = self.store.get(jid)['payload']
+        with self.store.connect() as db:
+            db.execute('DELETE FROM jobs')
+        payload = {**base, 'localizations': texts}
+        jid = self.store.create(payload)
+        self.store.approve(jid, 'fixture', now() + 100, True)
+        video = {'snippet': {'channelId': 'UCfixture', 'title': base['title'], 'description': base['text']}, 'localizations': texts,
+                 'status': {'privacyStatus': 'private', 'uploadStatus': 'processed', 'selfDeclaredMadeForKids': False},
+                 'processingDetails': {'processingStatus': 'succeeded'}}
+        channel = ({'items': [{'id': 'UCfixture'}]}, {})
+        http = FakeHTTP([channel, ({}, {'Location': 'https://www.googleapis.com/upload/youtube/v3/videos?upload_id=fake'}),
+                         ({'id': 'abcdefghijk'}, {}), ({'items': [video]}, {})])
+        self.assertEqual(publish(self.store, self.youtube_vault(), http, jid, execute=True)['status'], 'uploaded_verified')
+        self.assertIn('part=snippet,status,localizations', http.calls[1][1])
+        body = http.calls[1][2]['body']
+        self.assertEqual((body['snippet']['defaultLanguage'], len(body['localizations'])), ('ja', 83))
+        missing = {**video, 'localizations': {k: v for k, v in texts.items() if k != 'zu'}}
+        result = verify(self.store, self.youtube_vault(), FakeHTTP([channel, ({'items': [missing]}, {})]), jid)
+        self.assertEqual(result['status'], 'verifying')
+
+    def test_tiktok_and_instagram_captions_carry_the_main_languages(self):
+        from core import CAPTION_LANGUAGES, inspect_localizations, multilingual_caption
+        texts = inspect_localizations(Path(__file__).resolve().parents[1] / 'translations/guild_castle_war.json')
+        caption = multilingual_caption('攻城戦！\n\n#Roblox #ゲーム開発', texts)
+        self.assertTrue(caption.startswith('攻城戦！\n\nSiege the Castle'))
+        self.assertTrue(caption.endswith('\n\n#Roblox #ゲーム開発'))
+        self.assertEqual(len(caption.split('\n\n')[1].split('\n')), len(CAPTION_LANGUAGES))
+        for platform in ('tiktok', 'instagram'):
+            validate_payload({**self.payload, 'platform': platform, 'text': caption})
+
+    def test_incomplete_or_misplaced_translations_are_refused(self):
+        from core import inspect_localizations
+        path = self.root / 'texts.json'
+        path.write_text(json.dumps({'en': {'title': 'a', 'description': 'b'}}), encoding='utf-8')
+        with self.assertRaisesRegex(Stop, 'en-GB'):
+            inspect_localizations(path)
+        with self.assertRaises(Stop):
+            validate_payload({**self.payload, 'localizations': {}})
+
     def cover_job(self):
         from core import inspect_cover
         cover = self.root / 'a_cover.jpg'

@@ -278,6 +278,49 @@ def inspect_asset(path, platform, *, probe=True):
     return result
 
 
+# Every display language of YouTube (i18nLanguages, 2026-12-13). Regional versions do not fall back
+# to the base language: without en-GB, a viewer using British English gets the Japanese text.
+YOUTUBE_LANGUAGES = tuple('''af am ar as az be bg bn bs ca cs da de el en en-GB en-IN es es-419 es-US et eu fa fi fil
+fr fr-CA gl gu hi hr hu hy id is it iw ja ka kk km kn ko ky lo lt lv mk ml mn mr ms my ne nl no or pa pl pt pt-PT ro ru
+si sk sl sq sr sr-Latn sv sw ta te th tr uk ur uz vi zh-CN zh-HK zh-TW zu'''.split())
+
+
+def inspect_localizations(path):
+    """Title and description for every YouTube language except Japanese, the original (設計書 3-2)."""
+    p = Path(path)
+    if not p.is_absolute() or not p.is_file():
+        raise Stop('The translations must be an existing JSON file with an absolute path.')
+    try:
+        value = json.loads(p.read_text(encoding='utf-8'))
+    except ValueError:
+        raise Stop('The translations file is not valid JSON.') from None
+    check_localizations(value)
+    return value
+
+
+def check_localizations(value):
+    if not isinstance(value, dict) or set(value) != set(YOUTUBE_LANGUAGES) - {'ja'}:
+        found = set(value) if isinstance(value, dict) else set()
+        raise Stop('Translations must cover every YouTube language. Different: ' + ', '.join(sorted(found ^ (set(YOUTUBE_LANGUAGES) - {'ja'}))))
+    for code, item in value.items():
+        if not isinstance(item, dict) or set(item) != {'title', 'description'} or not all(isinstance(v, str) and v.strip() for v in item.values()):
+            raise Stop('Each translation needs a title and a description: ' + code)
+        if len(item['title']) > 100 or len(item['description'].encode('utf-8')) > 5000 or any(c in item['title'] + item['description'] for c in '<>'):
+            raise Stop('Translation is outside the YouTube limits: ' + code)
+
+
+CAPTION_LANGUAGES = ('en', 'zh-CN', 'ko', 'es', 'pt', 'fr', 'de', 'ru', 'tr', 'ar', 'hi', 'bn', 'id', 'vi', 'th', 'sw')
+
+
+def multilingual_caption(text, localizations):
+    """TikTok and Instagram keep one caption per post, so the main languages follow the Japanese text, one line each."""
+    lines = [re.sub(r'^(\[Roblox\]|【Roblox】)\s*', '', localizations[code]['title']) for code in CAPTION_LANGUAGES]
+    body, _, tags = text.rstrip().rpartition('\n')
+    if not tags.startswith('#'):
+        body, tags = text.rstrip(), ''
+    return '\n\n'.join(part for part in (body.rstrip(), '\n'.join(lines), tags) if part)
+
+
 COVER_PLATFORMS = ('tiktok', 'youtube', 'instagram')
 
 
@@ -298,6 +341,10 @@ def validate_payload(p):
         raise Stop('Invalid platform or account ID.')
     if ('cover' in p) != ('cover_sha256' in p) or ('cover' in p and p['platform'] not in COVER_PLATFORMS):
         raise Stop('A cover picture is only used for TikTok, YouTube and Instagram.')
+    if 'localizations' in p:
+        if p['platform'] != 'youtube':
+            raise Stop('Only YouTube accepts separate translations.')
+        check_localizations(p['localizations'])
     if '\x00' in p['text']:
         raise Stop('Text contains an invalid control character.')
     if p['platform'] == 'x':

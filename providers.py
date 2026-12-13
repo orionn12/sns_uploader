@@ -24,9 +24,15 @@ def _youtube_send_snapshot(store, jid, payload, cfg, token, http, snapshot):
     status = dict(privacyStatus=payload['privacy'], selfDeclaredMadeForKids=payload['made_for_kids'],
                   containsSyntheticMedia=payload['synthetic'])
     body = dict(snippet=dict(title=payload['title'], description=payload['text'], categoryId='20'), status=status)
+    parts = 'snippet,status'
+    if payload.get('localizations'):
+        # Sent with the upload itself, so the existing youtube.upload permission is enough.
+        body['snippet']['defaultLanguage'] = 'ja'
+        body['localizations'] = {**payload['localizations'], 'ja': dict(title=payload['title'], description=payload['text'])}
+        parts += ',localizations'
     # Mark uncertain before any external write, so termination cannot permit a duplicate.
     store.update(jid, 'unknown_result', detail='youtube_upload_session_start')
-    _, headers = http.request('POST', 'https://www.googleapis.com/upload/youtube/v3/videos?uploadType=resumable&part=snippet,status',
+    _, headers = http.request('POST', 'https://www.googleapis.com/upload/youtube/v3/videos?uploadType=resumable&part=' + parts,
                              headers={**auth_headers(token), 'X-Upload-Content-Type': 'video/mp4',
                                       'X-Upload-Content-Length': str(payload['asset_bytes'])}, body=body)
     location = next((v for k, v in headers.items() if k.lower() == 'location'), None)
@@ -83,7 +89,7 @@ def youtube_verify(store, jid, payload, token, http):
     if not job['remote_id']:
         raise Stop('No saved video ID; inspect the channel before any further upload.')
     url = 'https://www.googleapis.com/youtube/v3/videos?' + urllib.parse.urlencode({
-        'part': 'snippet,status,processingDetails', 'id': job['remote_id']})
+        'part': 'snippet,status,processingDetails' + (',localizations' if payload.get('localizations') else ''), 'id': job['remote_id']})
     response, _ = http.request('GET', url, headers=auth_headers(token))
     items = response.get('items', [])
     if len(items) != 1:
@@ -105,6 +111,12 @@ def youtube_verify(store, jid, payload, token, http):
     if status.get('selfDeclaredMadeForKids') is not payload['made_for_kids'] or ('containsSyntheticMedia' in status and status['containsSyntheticMedia'] is not payload['synthetic']):
         store.update(jid, 'verifying', detail='disclosure_not_confirmed')
         return 'verifying'
+    if payload.get('localizations'):
+        saved = video.get('localizations', {})
+        if any(saved.get(code, {}).get('title') != item['title'] or saved[code].get('description') != item['description']
+               for code, item in payload['localizations'].items()):
+            store.update(jid, 'verifying', detail='translations_not_confirmed')
+            return 'verifying'
     if status.get('uploadStatus') == 'processed' and video.get('processingDetails', {}).get('processingStatus') == 'succeeded':
         # API processing and public playback are separate checks.
         detail = 'api_verified_playback_not_checked_synthetic_sent_not_readable'
