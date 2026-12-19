@@ -368,7 +368,8 @@ def _browser_publish_locked(store, vault, http, jid, *, execute=False, enable=Fa
         try:
             parse = codex_report if route == 'codex' else claude_report
             options = {**({'env': env} if env else {}), **({'cwd': cwd} if cwd else {})}
-            # Sites such as Instagram/TikTok only process uploads while the Chrome tab is actually painted.
+            # No connected-window HWND is available here: automatic raising stays disabled.
+            # The user keeps the connected Chrome window visible; never guess another window.
             with keep_chrome_visible(route in PLAYWRIGHT_ROUTES and runner is run_cli):
                 url, remote = check_report(parse(*runner(command, effective_timeout, **options)), p)
         except Exception:

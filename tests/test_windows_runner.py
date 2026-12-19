@@ -62,9 +62,49 @@ class KeepChromeVisibleTests(unittest.TestCase):
     def test_enabled_raises_and_stops(self):
         import windows_runner
         with patch.object(windows_runner, 'raise_chrome_window') as raise_window:
-            with windows_runner.keep_chrome_visible(True, interval=0.01):
+            with windows_runner.keep_chrome_visible(True, interval=0.01, window_handle=123):
                 time.sleep(0.05)
             count = raise_window.call_count
             time.sleep(0.05)
         self.assertGreaterEqual(count, 1)
         self.assertEqual(raise_window.call_count, count)
+
+    def test_no_explicit_target_never_touches_any_window(self):
+        import windows_runner
+        with patch.object(windows_runner, 'raise_chrome_window') as raise_window:
+            for handle in (None, 0, -1, True, '123'):
+                with windows_runner.keep_chrome_visible(True, window_handle=handle):
+                    pass
+        raise_window.assert_not_called()
+        with patch.object(ctypes, 'WinDLL') as load_library:
+            self.assertFalse(windows_runner.raise_chrome_window())
+        load_library.assert_not_called()
+
+    def test_explicit_target_preserves_64_bit_handle_and_does_not_restore_or_discover(self):
+        import windows_runner
+        from unittest.mock import Mock
+        api = Mock()
+        api.IsWindowVisible.return_value = True
+        api.IsIconic.return_value = False
+        def class_name(hwnd, buffer, size):
+            buffer.value = 'Chrome_WidgetWin_1'
+            return len(buffer.value)
+        def window_title(hwnd, buffer, size):
+            buffer.value = 'Fixture - Google Chrome'
+            return len(buffer.value)
+        api.GetClassNameW.side_effect = class_name
+        api.GetWindowTextW.side_effect = window_title
+        api.SetWindowPos.return_value = True
+        handle = 0x123456789
+        with patch.object(ctypes, 'WinDLL', return_value=api):
+            self.assertTrue(windows_runner.raise_chrome_window(handle))
+            self.assertEqual(api.SetWindowPos.call_args.args[0].value, handle)
+            self.assertEqual(api.SetWindowPos.argtypes[0], wintypes.HWND)
+            api.EnumWindows.assert_not_called()
+            api.ShowWindow.assert_not_called()
+            api.SetWindowPos.return_value = False
+            self.assertFalse(windows_runner.raise_chrome_window(handle))
+            api.IsIconic.return_value = True
+            api.SetWindowPos.reset_mock()
+            self.assertFalse(windows_runner.raise_chrome_window(handle))
+            api.SetWindowPos.assert_not_called()

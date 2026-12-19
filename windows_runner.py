@@ -137,38 +137,38 @@ def run_guarded(command, timeout, output_limit=4 * 1024 * 1024, env=None, cwd=No
     return returncode, buffers[0].decode('utf-8', errors='replace')
 
 
-def raise_chrome_window():
-    """Restore and raise a visible top-level Chrome window so its active tab is painted (no clicks or keys)."""
-    user32 = ctypes.WinDLL('user32', use_last_error=True)
-    found = []
-    proc = ctypes.WINFUNCTYPE(wintypes.BOOL, wintypes.HWND, wintypes.LPARAM)
-
-    def each(hwnd, _):
-        if user32.IsWindowVisible(hwnd):
-            cls = ctypes.create_unicode_buffer(64)
-            user32.GetClassNameW(hwnd, cls, 64)
-            title = ctypes.create_unicode_buffer(512)
-            user32.GetWindowTextW(hwnd, title, 512)
-            if cls.value == 'Chrome_WidgetWin_1' and title.value.endswith(' - Google Chrome'):
-                found.append(hwnd)
-        return True
-
-    user32.EnumWindows(proc(each), 0)
-    if not found:
+def raise_chrome_window(window_handle=None):
+    """Raise only an explicitly identified Chrome window; never discover/select one."""
+    if type(window_handle) is not int or window_handle <= 0:
         return False
-    hwnd = found[0]
-    if user32.IsIconic(hwnd):
-        user32.ShowWindow(hwnd, 9)  # SW_RESTORE
-    # Bring it above other windows without taking focus or sending keys: Chrome only needs to be unoccluded.
+    user32 = ctypes.WinDLL('user32', use_last_error=True)
+    signatures = {
+        'IsWindowVisible': ([wintypes.HWND], wintypes.BOOL),
+        'IsIconic': ([wintypes.HWND], wintypes.BOOL),
+        'GetClassNameW': ([wintypes.HWND, wintypes.LPWSTR, ctypes.c_int], ctypes.c_int),
+        'GetWindowTextW': ([wintypes.HWND, wintypes.LPWSTR, ctypes.c_int], ctypes.c_int),
+        'SetWindowPos': ([wintypes.HWND, wintypes.HWND, ctypes.c_int, ctypes.c_int,
+                          ctypes.c_int, ctypes.c_int, wintypes.UINT], wintypes.BOOL),
+    }
+    for name, (args, result) in signatures.items():
+        function = getattr(user32, name)
+        function.argtypes, function.restype = args, result
+    hwnd = wintypes.HWND(window_handle)
+    if not user32.IsWindowVisible(hwnd) or user32.IsIconic(hwnd):
+        return False  # The user must keep the connected window open and unminimized.
+    cls, title = ctypes.create_unicode_buffer(64), ctypes.create_unicode_buffer(512)
+    if not user32.GetClassNameW(hwnd, cls, 64) or not user32.GetWindowTextW(hwnd, title, 512):
+        return False
+    if cls.value != 'Chrome_WidgetWin_1' or not title.value.endswith(' - Google Chrome'):
+        return False
+    # HWND_TOP changes z-order without persisting topmost status or activating the window.
     flags = 0x0001 | 0x0002 | 0x0010  # SWP_NOSIZE | SWP_NOMOVE | SWP_NOACTIVATE
-    user32.SetWindowPos(hwnd, wintypes.HWND(-1), 0, 0, 0, 0, flags)  # HWND_TOPMOST
-    user32.SetWindowPos(hwnd, wintypes.HWND(-2), 0, 0, 0, 0, flags)  # HWND_NOTOPMOST (stays on top for now)
-    return True
+    return bool(user32.SetWindowPos(hwnd, wintypes.HWND(0), 0, 0, 0, 0, flags))
 
 
 @contextmanager
-def keep_chrome_visible(enabled, interval=8):
-    if not enabled or os.name != 'nt':
+def keep_chrome_visible(enabled, interval=8, *, window_handle=None):
+    if not enabled or os.name != 'nt' or type(window_handle) is not int or window_handle <= 0:
         yield
         return
     stop = threading.Event()
@@ -176,7 +176,8 @@ def keep_chrome_visible(enabled, interval=8):
     def loop():
         while True:
             try:
-                raise_chrome_window()
+                if not raise_chrome_window(window_handle):
+                    return
             except Exception:
                 pass
             if stop.wait(interval):
